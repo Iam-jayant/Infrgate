@@ -11,11 +11,11 @@ from fastapi import Depends, Request
 from redis.asyncio import Redis
 
 from infrgate.auth.dependencies import get_current_tenant
-from infrgate.auth.policy import resolve_rpm_limit
+from infrgate.auth.policy import resolve_rpm_limit, resolve_tpm_limit
 from infrgate.db.models.tenant import Tenant
 from infrgate.exceptions import RateLimitExceeded
 from infrgate.redis import get_redis
-from infrgate.services.rate_limiter import check_rate_limit
+from infrgate.services.rate_limiter import check_rate_limit, check_tpm_limit
 
 logger = structlog.get_logger()
 
@@ -52,3 +52,27 @@ async def enforce_rate_limit(
         raise RateLimitExceeded(retry_after=result.retry_after or 1)
 
     return tenant
+
+
+async def enforce_token_limit(request: Request, tenant: Tenant, estimated_tokens: int) -> None:
+    """Enforce tokens-per-minute using the estimated prompt size."""
+    result = await check_tpm_limit(
+        redis=request.app.state.redis,
+        tenant_id=str(tenant.id),
+        estimated_tokens=estimated_tokens,
+        limit=resolve_tpm_limit(tenant),
+    )
+    if not result.allowed:
+        logger.warning("token_limit_exceeded", tenant_id=str(tenant.id), limit=result.limit)
+        raise RateLimitExceeded(retry_after=result.retry_after or 1)
+
+
+def rate_limit_headers(request: Request) -> dict[str, str]:
+    result = getattr(request.state, "rate_limit", None)
+    if not result:
+        return {}
+    return {
+        "X-RateLimit-Limit": str(result.limit),
+        "X-RateLimit-Remaining": str(result.remaining),
+        "X-RateLimit-Reset": str(result.reset_at),
+    }

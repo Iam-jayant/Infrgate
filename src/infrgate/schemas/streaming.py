@@ -113,7 +113,7 @@ class StreamUsageTracker:
 
     def finalize(self, status: str = "completed") -> dict[str, Any]:
         """
-        Finalize usage counting and return a dictionary suitable for record_usage.
+        Finalize usage counting and return a dictionary suitable for the usage ledger.
         
         Args:
             status: 'completed', 'failed', or 'partial'

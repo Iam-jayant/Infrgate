@@ -1,40 +1,80 @@
 """
-Idempotency service — claim-first pattern for exactly-once provider calls.
+Idempotency service: claim-first deduplication and ledger settlement.
 
-The key insight: deduplication must happen BEFORE the upstream provider call,
-not after. If we call the provider first and deduplicate the ledger second,
-two concurrent duplicate requests both hit the provider and both get billed
-upstream — the ON CONFLICT only protects our bookkeeping, not our wallet.
+Deduplication has to happen BEFORE the upstream call. Calling the provider
+first and deduplicating the ledger afterwards protects the bookkeeping but
+not the wallet: both duplicates have already been billed upstream.
 
 Flow:
-  1. Client sends Idempotency-Key header.
-  2. claim_or_replay_request() inserts a 'pending' row into usage_ledger.
-     - If INSERT succeeds → proceed to call the provider.
-     - If INSERT conflicts (duplicate key for this tenant) → we read the existing row:
-        - If 'pending' → raise 409 Conflict (mid-flight duplicate).
-        - If 'completed'/'failed' → return the cached response (Replay).
-  3. After provider returns, finalize_request() updates the pending row
-     with actual token counts, cost, status, and the JSON response.
+  1. claim_or_replay_request() inserts a 'pending' row and COMMITS it, so
+     other requests (and other gateway instances) can see the claim and no
+     transaction stays open while the provider is working.
+  2. If the (tenant, key) pair already exists:
+       - different request body  -> 422, the key is being reused wrongly
+       - 'completed'             -> replay the stored response
+       - 'pending', lease alive  -> 409, try again shortly
+       - 'pending', lease expired -> the owner died; take the claim over
+  3. finalize_request() settles the row. Only successful responses stay
+     bound to the key. A failed or interrupted attempt keeps its ledger row
+     for audit but releases the key, so a retry really retries.
 
-The unique constraint is (tenant_id, idempotency_key) — scoped per tenant.
+Fencing: the row's primary key is the owner's token. Taking over an expired
+claim gives the row a new id, so a late finalize from the previous owner
+matches nothing and cannot double-record spend.
+
+Spec reference: 10-usage-accounting.md §4
 """
 
 from __future__ import annotations
 
+import datetime
+import hashlib
+import json
 import uuid
-from typing import Any, Tuple, Optional
+from dataclasses import dataclass
+from typing import Any
 
 import structlog
-from fastapi import HTTPException
-from fastapi.responses import JSONResponse
-from sqlalchemy import select, update
-import datetime
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from infrgate.db.models.tenant import Tenant
 from infrgate.db.models.usage_ledger import UsageLedger
+from infrgate.exceptions import IdempotencyInProgress, IdempotencyKeyReuse
+from infrgate.money import MICROCENTS_PER_CENT, current_billing_period
 
 logger = structlog.get_logger()
+
+# Must exceed the longest a live request can go without a heartbeat.
+LEASE_WINDOW_SECONDS = 180
+
+SPEND_ALERT_THRESHOLDS = (50, 75, 90, 100)
+
+
+@dataclass
+class Claim:
+    """Either a ledger row we now own, or a stored response to replay."""
+
+    row_id: uuid.UUID | None = None
+    replay: dict[str, Any] | None = None
+
+
+def request_fingerprint(payload: dict[str, Any]) -> str:
+    """Stable hash of what was asked, independent of dict key order."""
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _insert_for(db: AsyncSession):
+    if db.bind.dialect.name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        from sqlalchemy.dialects.postgresql import insert
+    return insert
+
+
+def _utcnow() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
 
 
 async def claim_or_replay_request(
@@ -43,248 +83,213 @@ async def claim_or_replay_request(
     tenant_id: uuid.UUID,
     request_id: str,
     model: str,
-) -> JSONResponse | None:
+    request_hash: str | None = None,
+) -> Claim:
     """
-    Attempt to claim a ledger slot for this (tenant, idempotency_key).
-    
-    If no idempotency_key is provided, we just insert and proceed (no dedup).
-    
-    Returns None if the claim succeeded (proceed to call provider).
-    Returns JSONResponse if a completed request was found (Replay).
-    Raises HTTPException(409) if the request is still pending.
-    """
-    if db.bind.dialect.name == "sqlite":
-        from sqlalchemy.dialects.sqlite import insert
-    else:
-        from sqlalchemy.dialects.postgresql import insert
+    Claim a ledger slot for this request, or return the stored response.
 
-    stmt = (
-        insert(UsageLedger)
-        .values(
-            id=uuid.uuid4(),
-            request_id=uuid.UUID(request_id) if isinstance(request_id, str) else request_id,
+    Without an Idempotency-Key there is nothing to deduplicate, but a pending
+    row is still written so that every request leaves a record.
+
+    Raises:
+        IdempotencyInProgress: another request holds the key.
+        IdempotencyKeyReuse: the key was used for a different request body.
+    """
+    insert = _insert_for(db)
+    req_uuid = uuid.UUID(request_id) if isinstance(request_id, str) else request_id
+
+    # A second pass is only needed if the row changes under us.
+    for _ in range(3):
+        row_id = uuid.uuid4()
+        stmt = insert(UsageLedger).values(
+            id=row_id,
+            request_id=req_uuid,
             idempotency_key=idempotency_key,
+            request_hash=request_hash,
             tenant_id=tenant_id,
             model=model,
             provider="pending",
             status="pending",
+            claimed_at=_utcnow(),
         )
-    )
+        if idempotency_key is not None:
+            stmt = stmt.on_conflict_do_nothing(index_elements=["tenant_id", "idempotency_key"])
 
-    if idempotency_key is not None:
-        stmt = stmt.on_conflict_do_nothing(index_elements=["tenant_id", "idempotency_key"])
-        
-    try:
         result = await db.execute(stmt)
-        await db.flush()
-    except IntegrityError:
-        # Fallback for SQLite which might not support ON CONFLICT DO NOTHING in all environments
-        await db.rollback()
-        result = None
+        await db.commit()
+        if result.rowcount > 0:
+            return Claim(row_id=row_id)
 
-    claimed = result is not None and result.rowcount > 0
-
-    if claimed:
-        logger.info(
-            "idempotency_claimed",
-            idempotency_key=idempotency_key,
-            tenant_id=str(tenant_id),
-            request_id=request_id,
-        )
-        return None
-
-    # If we get here, the key exists. We must fetch the existing row to see its status.
-    existing_stmt = select(UsageLedger).where(
-        UsageLedger.tenant_id == tenant_id,
-        UsageLedger.idempotency_key == idempotency_key,
-    )
-    existing_result = await db.execute(existing_stmt)
-    existing = existing_result.scalar_one_or_none()
-
-    if not existing:
-        # Race condition: row was inserted, but we can't read it?
-        raise HTTPException(status_code=500, detail="Idempotency conflict but row missing")
-
-    if existing.status == "pending":
-        LEASE_WINDOW_SECONDS = 90
-        now = datetime.datetime.now(datetime.timezone.utc)
-        
-        # Check if the lease has expired
-        if existing.claimed_at and existing.claimed_at.tzinfo is None:
-            existing_claimed_at = existing.claimed_at.replace(tzinfo=datetime.timezone.utc)
-        else:
-            existing_claimed_at = existing.claimed_at
-            
-        if existing_claimed_at and (now - existing_claimed_at).total_seconds() > LEASE_WINDOW_SECONDS:
-            # Attempt CAS reclaim
-            req_uuid = uuid.UUID(request_id) if isinstance(request_id, str) else request_id
-            cas_stmt = (
-                update(UsageLedger)
+        existing = (
+            await db.execute(
+                select(UsageLedger)
                 .where(
                     UsageLedger.tenant_id == tenant_id,
                     UsageLedger.idempotency_key == idempotency_key,
-                    UsageLedger.request_id == existing.request_id,
-                    UsageLedger.status == "pending"
                 )
-                .values(
-                    request_id=req_uuid,
-                    claimed_at=now
-                )
+                .execution_options(populate_existing=True)
             )
-            cas_res = await db.execute(cas_stmt)
-            await db.flush()
-            
-            if cas_res.rowcount > 0:
-                logger.info(
-                    "idempotency_reclaimed_expired_lease",
-                    idempotency_key=idempotency_key,
-                    tenant_id=str(tenant_id),
-                    new_request_id=request_id,
-                    old_request_id=str(existing.request_id)
-                )
-                return None
-            else:
-                logger.warning(
-                    "idempotency_reclaim_cas_conflict",
-                    idempotency_key=idempotency_key,
-                    tenant_id=str(tenant_id)
-                )
+        ).scalar_one_or_none()
+        if existing is None:
+            continue  # Released between our insert and select
 
-        logger.info(
-            "idempotency_conflict_pending",
-            idempotency_key=idempotency_key,
-            tenant_id=str(tenant_id),
-        )
-        raise HTTPException(
-            status_code=409,
-            detail=f"A request with Idempotency-Key '{idempotency_key}' is currently processing."
-        )
+        if existing.request_hash and request_hash and existing.request_hash != request_hash:
+            await db.commit()
+            raise IdempotencyKeyReuse(idempotency_key)
 
-    # REPLAY logic
-    logger.info(
-        "idempotency_replayed",
-        idempotency_key=idempotency_key,
-        tenant_id=str(tenant_id),
-        original_status_code=existing.response_status_code,
+        if existing.status == "completed":
+            body = existing.response_body or {}
+            await db.commit()
+            logger.info("idempotency_replayed", idempotency_key=idempotency_key, tenant_id=str(tenant_id))
+            return Claim(replay=body)
+
+        if existing.status in ("failed", "partial"):
+            # Rows written before keys were released on failure.
+            await db.execute(
+                update(UsageLedger)
+                .where(UsageLedger.id == existing.id)
+                .values(idempotency_key=None)
+                .execution_options(synchronize_session=False)
+            )
+            await db.commit()
+            continue
+
+        claimed_at = existing.claimed_at
+        if claimed_at.tzinfo is None:  # SQLite drops the timezone
+            claimed_at = claimed_at.replace(tzinfo=datetime.timezone.utc)
+        age = (_utcnow() - claimed_at).total_seconds()
+
+        if age > LEASE_WINDOW_SECONDS:
+            new_id = uuid.uuid4()
+            taken = await db.execute(
+                update(UsageLedger)
+                .where(UsageLedger.id == existing.id, UsageLedger.status == "pending")
+                .values(id=new_id, request_id=req_uuid, claimed_at=_utcnow(), model=model, request_hash=request_hash)
+                .execution_options(synchronize_session=False)
+            )
+            await db.commit()
+            if taken.rowcount > 0:
+                logger.info("idempotency_reclaimed_expired_lease", idempotency_key=idempotency_key)
+                return Claim(row_id=new_id)
+
+        await db.commit()
+        raise IdempotencyInProgress(idempotency_key)
+
+    raise IdempotencyInProgress(idempotency_key)
+
+
+async def heartbeat(db: AsyncSession, row_id: uuid.UUID) -> None:
+    """Keep the lease alive during a long stream."""
+    await db.execute(
+        update(UsageLedger)
+        .where(UsageLedger.id == row_id, UsageLedger.status == "pending")
+        .values(claimed_at=_utcnow())
+        .execution_options(synchronize_session=False)
     )
-    
-    # If for some reason response_status_code is missing, default to 200
-    status_code = existing.response_status_code or 200
-    body = existing.response_body or {}
-    
-    return JSONResponse(content=body, status_code=status_code)
+    await db.commit()
 
 
 async def finalize_request(
     db: AsyncSession,
-    idempotency_key: str | None,
-    request_id: str,
+    row_id: uuid.UUID,
     tenant_id: uuid.UUID,
     provider: str,
-    prompt_tokens: int,
-    completion_tokens: int,
-    total_tokens: int,
-    cost_cents: int,
-    latency_ms: int,
-    response_status_code: int,
-    response_body: dict[str, Any],
-    status: str = "completed",
+    status: str,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    total_tokens: int = 0,
+    cost_microcents: int = 0,
+    latency_ms: int = 0,
+    response_status_code: int = 200,
+    response_body: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
-) -> None:
+) -> bool:
     """
-    Update the pending ledger row with actual usage data and response payload.
-    Also updates tenant spend atomically.
+    Settle a pending row and add its cost to the tenant's monthly spend,
+    in one transaction. Returns False if we no longer own the row.
     """
-    from sqlalchemy import func
-    from infrgate.db.models.tenant import Tenant
+    metadata = dict(metadata or {})
+    values: dict[str, Any] = {
+        "provider": provider,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "cost_microcents": cost_microcents,
+        "latency_ms": latency_ms,
+        "response_status_code": response_status_code,
+        "response_body": response_body,
+        "status": status,
+    }
+    if status != "completed":
+        # Release the key so a retry is a real retry; keep it for audit.
+        key = (
+            await db.execute(select(UsageLedger.idempotency_key).where(UsageLedger.id == row_id))
+        ).scalar_one_or_none()
+        if key is not None:
+            metadata["idempotency_key"] = key
+        values["idempotency_key"] = None
+    values["metadata_"] = metadata
 
-    req_uuid = uuid.UUID(request_id) if isinstance(request_id, str) else request_id
-    where_clause = [
-        UsageLedger.tenant_id == tenant_id,
-        UsageLedger.request_id == req_uuid,
-        UsageLedger.status == "pending"
-    ]
-    if idempotency_key is not None:
-        where_clause.append(UsageLedger.idempotency_key == idempotency_key)
-
-    update_res = await db.execute(
+    result = await db.execute(
         update(UsageLedger)
-        .where(*where_clause)
-        .values(
-            provider=provider,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
-            cost_cents=cost_cents,
-            latency_ms=latency_ms,
-            response_status_code=response_status_code,
-            response_body=response_body,
-            status=status,
-            metadata_=metadata or {},
-        )
+        .where(UsageLedger.id == row_id, UsageLedger.status == "pending")
+        .values(**values)
+        .execution_options(synchronize_session=False)
     )
-
-    if update_res.rowcount == 0:
-        # CAS failed! We lost the race, our row was reclaimed (or we are finalizing twice)
+    if result.rowcount == 0:
         from infrgate.metrics import IDEMPOTENCY_CAS_CONFLICTS
+
         IDEMPOTENCY_CAS_CONFLICTS.inc()
-        logger.warning(
-            "idempotency_finalize_cas_conflict",
-            idempotency_key=idempotency_key,
-            tenant_id=str(tenant_id),
-            request_id=request_id,
-            msg="Failed to finalize pending idempotency row - it was likely reclaimed by a concurrent request due to lease expiration."
-        )
-        # We must NOT update tenant spend if we failed to finalize the usage ledger row!
+        logger.warning("idempotency_finalize_cas_conflict", row_id=str(row_id), tenant_id=str(tenant_id))
         await db.rollback()
-        return
+        return False
 
-    # Update tenant spend
-    if cost_cents > 0:
-        update_result = await db.execute(
-            update(Tenant)
-            .where(Tenant.id == tenant_id)
-            .values(
-                current_spend_cents=Tenant.current_spend_cents + cost_cents,
-                updated_at=func.now(),
-            )
-            .returning(Tenant.spend_cap_cents, Tenant.current_spend_cents)
-        )
-        row = update_result.first()
-        if row:
-            spend_cap_cents = row[0]
-            new_spend = row[1]
-            old_spend = new_spend - cost_cents
-
-            if spend_cap_cents and spend_cap_cents > 0:
-                old_pct = (old_spend / spend_cap_cents) * 100
-                new_pct = (new_spend / spend_cap_cents) * 100
-
-                thresholds = [50, 75, 90, 100]
-                crossed_thresholds = [t for t in thresholds if old_pct < t <= new_pct]
-
-                if crossed_thresholds:
-                    from infrgate.services.job_service import enqueue_spend_alert
-                    import datetime
-
-                    billing_period = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
-
-                    for t in crossed_thresholds:
-                        await enqueue_spend_alert(
-                            session=db,
-                            tenant_id=tenant_id,
-                            threshold=str(t),
-                            billing_period=billing_period,
-                        )
+    if cost_microcents > 0:
+        await _add_spend(db, tenant_id, cost_microcents)
 
     await db.commit()
-
     logger.info(
-        "idempotency_finalized",
-        idempotency_key=idempotency_key,
+        "usage_finalized",
         tenant_id=str(tenant_id),
         provider=provider,
         total_tokens=total_tokens,
-        cost_cents=cost_cents,
+        cost_microcents=cost_microcents,
         status=status,
     )
+    return True
+
+
+async def _add_spend(db: AsyncSession, tenant_id: uuid.UUID, cost_microcents: int) -> None:
+    """Atomic increment that restarts from zero when the month changes."""
+    period = current_billing_period()
+    row = (
+        await db.execute(
+            update(Tenant)
+            .where(Tenant.id == tenant_id)
+            .values(
+                current_spend_microcents=case(
+                    (Tenant.spend_period == period, Tenant.current_spend_microcents + cost_microcents),
+                    else_=cost_microcents,
+                ),
+                spend_period=period,
+                updated_at=func.now(),
+            )
+            .returning(Tenant.spend_cap_cents, Tenant.current_spend_microcents)
+            .execution_options(synchronize_session=False)
+        )
+    ).first()
+    if not row or not row[0]:
+        return
+
+    cap = row[0] * MICROCENTS_PER_CENT
+    new_spend = row[1]
+    old_spend = new_spend - cost_microcents
+    crossed = [t for t in SPEND_ALERT_THRESHOLDS if old_spend * 100 < t * cap <= new_spend * 100]
+    if not crossed:
+        return
+
+    from infrgate.services.job_service import enqueue_spend_alert
+
+    for threshold in crossed:
+        # Same transaction as the spend update: the alert exists iff the spend does.
+        await enqueue_spend_alert(db, tenant_id, str(threshold), period)

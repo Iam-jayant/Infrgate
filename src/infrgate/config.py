@@ -76,6 +76,7 @@ PLAN_DEFAULTS: dict[str, dict] = {
             "gpt-4o-mini",
             "gemini-2.5-flash",
             "Qwen/Qwen2.5-72B-Instruct",
+            "infrgate/fast",
         ],
     },
     "standard": {
@@ -86,6 +87,7 @@ PLAN_DEFAULTS: dict[str, dict] = {
             "gpt-4o-mini",
             "gemini-2.5-flash",
             "Qwen/Qwen2.5-72B-Instruct",
+            "infrgate/fast",
         ],
     },
     "enterprise": {
@@ -100,6 +102,7 @@ PLAN_DEFAULTS: dict[str, dict] = {
             "gemini-3.6-flash",
             "Qwen/Qwen2.5-72B-Instruct",
             "meta-llama/Llama-3.2-3B-Instruct",
+            "infrgate/fast",
         ],
     },
 }

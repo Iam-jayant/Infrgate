@@ -22,6 +22,7 @@ from infrgate.config import get_settings
 from infrgate.db.engine import get_db
 from infrgate.db.models.api_key import ApiKey
 from infrgate.db.models.tenant import Tenant
+from infrgate.metrics import AUTH_FAILURES_TOTAL
 
 logger = structlog.get_logger()
 
@@ -48,6 +49,7 @@ async def get_current_tenant(
     parts = authorization.split(" ", 1)
     if len(parts) != 2 or parts[0].lower() != "bearer":
         logger.warning("auth_failed", reason="missing_bearer_scheme")
+        AUTH_FAILURES_TOTAL.labels(reason="missing_bearer_scheme").inc()
         raise HTTPException(
             status_code=401,
             detail={"error": {"type": "authentication_required", "message": "Missing or malformed Authorization header.", "code": 401}},
@@ -63,6 +65,7 @@ async def get_current_tenant(
     dot_index = token.find(".")
     if dot_index == -1:
         logger.warning("auth_failed", reason="invalid_key_format")
+        AUTH_FAILURES_TOTAL.labels(reason="invalid_key_format").inc()
         raise HTTPException(
             status_code=401,
             detail={"error": {"type": "invalid_api_key", "message": "Invalid API key format.", "code": 401}},
@@ -80,6 +83,7 @@ async def get_current_tenant(
 
     if api_key is None:
         logger.warning("auth_failed", reason="key_not_found", prefix=prefix[:10])
+        AUTH_FAILURES_TOTAL.labels(reason="key_not_found").inc()
         raise HTTPException(
             status_code=401,
             detail={"error": {"type": "invalid_api_key", "message": "Invalid API key.", "code": 401}},
@@ -88,6 +92,7 @@ async def get_current_tenant(
     key_hash = hashlib.sha256(token.encode()).hexdigest()
     if not secrets.compare_digest(key_hash, api_key.key_hash):
         logger.warning("auth_failed", reason="hash_mismatch", prefix=prefix[:10])
+        AUTH_FAILURES_TOTAL.labels(reason="hash_mismatch").inc()
         raise HTTPException(
             status_code=401,
             detail={"error": {"type": "invalid_api_key", "message": "Invalid API key.", "code": 401}},
@@ -96,6 +101,7 @@ async def get_current_tenant(
     tenant = await db.get(Tenant, api_key.tenant_id)
     if tenant is None:
         logger.error("auth_failed", reason="tenant_not_found", tenant_id=str(api_key.tenant_id))
+        AUTH_FAILURES_TOTAL.labels(reason="tenant_not_found").inc()
         raise HTTPException(
             status_code=401,
             detail={"error": {"type": "invalid_api_key", "message": "Invalid API key.", "code": 401}},
@@ -103,6 +109,7 @@ async def get_current_tenant(
 
     if tenant.status != "active":
         logger.warning("auth_failed", reason="tenant_suspended", tenant_id=str(tenant.id))
+        AUTH_FAILURES_TOTAL.labels(reason="tenant_suspended").inc()
         raise HTTPException(
             status_code=403,
             detail={"error": {"type": "tenant_suspended", "message": "Tenant account is suspended.", "code": 403}},

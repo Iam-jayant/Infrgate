@@ -9,7 +9,6 @@ Spec reference: 01-system-overview.md §5.1
 
 from __future__ import annotations
 
-import os
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -70,13 +69,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from infrgate.providers.registry import ProviderRegistry
     from infrgate.providers.gemini import GeminiAdapter
     from infrgate.providers.openai import OpenAIAdapter
-    from infrgate.providers.fake import FakeAdapter
     from infrgate.providers.huggingface import HuggingFaceAdapter
 
+    # Only providers with a key are routable; a keyless one would just fail
+    # authentication and take up a failover slot.
     registry = ProviderRegistry()
-    registry.register(GeminiAdapter(api_key=settings.GEMINI_API_KEY, http_client=http_client))
-    registry.register(OpenAIAdapter(api_key=settings.OPENAI_API_KEY, http_client=http_client))
-    registry.register(FakeAdapter())
+    if settings.GEMINI_API_KEY:
+        registry.register(GeminiAdapter(api_key=settings.GEMINI_API_KEY, http_client=http_client))
+    if settings.OPENAI_API_KEY:
+        registry.register(OpenAIAdapter(api_key=settings.OPENAI_API_KEY, http_client=http_client))
 
     if settings.HUGGINGFACE_API_KEY:
         registry.register(
@@ -117,7 +118,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
-        allow_credentials=True,
+        allow_credentials=False,  # Auth is a Bearer header, never a cookie
         allow_methods=["*"],
         allow_headers=["*"],
     )
