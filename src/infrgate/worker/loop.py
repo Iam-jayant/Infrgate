@@ -26,7 +26,8 @@ class WorkerLoop:
 
     async def run(self):
         # Start the stuck recovery loop in the background
-        asyncio.create_task(self.recover_stuck_jobs_loop())
+        # Keep a reference: the event loop only holds weak ones.
+        self._recovery_task = asyncio.create_task(self.recover_stuck_jobs_loop())
         
         while True:
             try:
@@ -147,6 +148,16 @@ class WorkerLoop:
         timeout = datetime.now(timezone.utc) - timedelta(minutes=15)
         
         async with self.session_factory() as session:
+            # A job that keeps killing its worker must not be retried forever.
+            await session.execute(
+                update(Job)
+                .where(
+                    (Job.status == "processing") &
+                    (Job.started_at < timeout) &
+                    (Job.attempts >= Job.max_attempts)
+                )
+                .values(status="dead_letter", error_message="Stuck in processing; attempts exhausted")
+            )
             result = await session.execute(
                 update(Job)
                 .where(

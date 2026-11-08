@@ -7,7 +7,6 @@ import uuid
 from typing import Any
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.dialects.postgresql import insert
 
 from infrgate.db.models.job import Job
 
@@ -44,6 +43,13 @@ async def enqueue_spend_alert(
     Uses ON CONFLICT DO NOTHING against the partial unique index.
     
     """
+    if session.bind.dialect.name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        from sqlalchemy.dialects.postgresql import insert
+
+    # No conflict target: the dedupe rule is a partial *index* on JSON
+    # expressions, which Postgres cannot reference with ON CONSTRAINT.
     stmt = insert(Job).values(
         job_type="spend_alert",
         tenant_id=tenant_id,
@@ -52,9 +58,7 @@ async def enqueue_spend_alert(
             "billing_period": billing_period,
         },
         max_attempts=3,
-    ).on_conflict_do_nothing(
-        constraint="idx_jobs_spend_alert_idempotency"
-    ).returning(Job.id)
+    ).on_conflict_do_nothing().returning(Job.id)
     
     result = await session.execute(stmt)
     job_id = result.scalar_one_or_none()

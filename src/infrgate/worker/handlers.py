@@ -37,13 +37,6 @@ def register_handler(job_type: str):
     return decorator
 
 
-@register_handler("usage_aggregation")
-async def handle_usage_aggregation(session: AsyncSession, job: Job):
-    """Aggregate usage from the ledger into tenant current_spend_cents."""
-    # Not required for phase 3, but defined as a stub
-    pass
-
-
 @register_handler("spend_alert")
 async def handle_spend_alert(session: AsyncSession, job: Job):
     """
@@ -77,6 +70,8 @@ async def handle_spend_alert(session: AsyncSession, job: Job):
     
     # Enqueue a webhook delivery job
     from infrgate.services.job_service import enqueue_job
+    from infrgate.metrics import WEBHOOKS_ENQUEUED_TOTAL
+    WEBHOOKS_ENQUEUED_TOTAL.labels(event_type="spend_alert").inc()
     await enqueue_job(
         session,
         job_type="webhook_delivery",
@@ -209,11 +204,17 @@ async def handle_webhook_delivery(session: AsyncSession, job: Job):
             from infrgate.metrics import WEBHOOKS_DELIVERED_TOTAL
             WEBHOOKS_DELIVERED_TOTAL.labels(event_type=event_type, status="success").inc()
             
-    except NonRetryableError:
+    except NonRetryableError as e:
+        delivery.status = "failed"
+        delivery.response_body = delivery.response_body or str(e)
+        # Commit before raising, or the audit record is rolled back with the job.
+        await session.commit()
         raise
     except Exception as e:
         delivery.status = "failed"
-        delivery.response_body = str(e)
-        from infrgate.metrics import WEBHOOKS_DELIVERED_TOTAL
-        WEBHOOKS_DELIVERED_TOTAL.labels(event_type=event_type, status="network_error").inc()
+        delivery.response_body = delivery.response_body or str(e)
+        if delivery.http_status is None:
+            from infrgate.metrics import WEBHOOKS_DELIVERED_TOTAL
+            WEBHOOKS_DELIVERED_TOTAL.labels(event_type=event_type, status="network_error").inc()
+        await session.commit()
         raise

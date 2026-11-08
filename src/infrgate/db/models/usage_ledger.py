@@ -20,6 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
 from infrgate.db.models import Base, UUIDPrimaryKeyMixin
+from infrgate.money import to_cents
 
 from sqlalchemy import ForeignKey
 
@@ -40,7 +41,8 @@ class UsageLedger(Base, UUIDPrimaryKeyMixin):
     prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    cost_cents: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    cost_microcents: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    request_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="pending")
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     response_status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -60,6 +62,10 @@ class UsageLedger(Base, UUIDPrimaryKeyMixin):
         server_default=func.now(),
         nullable=False,
     )
+
+    @property
+    def cost_cents(self) -> float:
+        return to_cents(self.cost_microcents or 0)
 
     # ── Relationships ─────────────────────────────────────────────────────
     tenant = relationship("Tenant", back_populates="usage_records")

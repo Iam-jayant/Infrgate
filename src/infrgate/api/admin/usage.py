@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from infrgate.auth.dependencies import verify_admin
 from infrgate.db.engine import get_db
 from infrgate.db.models.usage_ledger import UsageLedger
+from infrgate.money import to_cents
 from infrgate.schemas.common import PaginatedResponse, PaginationParams
 from infrgate.schemas.usage import UsageRecordResponse, UsageSummaryByModel, UsageSummaryResponse
 
@@ -80,41 +81,37 @@ async def usage_summary(
     period_start = start_date or (now - timedelta(days=30))
     period_end = end_date or now
 
-    query = select(UsageLedger).where(
-        UsageLedger.created_at >= period_start,
-        UsageLedger.created_at <= period_end,
+    query = (
+        select(
+            UsageLedger.model,
+            func.count(),
+            func.coalesce(func.sum(UsageLedger.prompt_tokens), 0),
+            func.coalesce(func.sum(UsageLedger.completion_tokens), 0),
+            func.coalesce(func.sum(UsageLedger.total_tokens), 0),
+            func.coalesce(func.sum(UsageLedger.cost_microcents), 0),
+        )
+        .where(
+            UsageLedger.created_at >= period_start,
+            UsageLedger.created_at <= period_end,
+        )
+        .group_by(UsageLedger.model)
     )
     if tenant_id:
         query = query.where(UsageLedger.tenant_id == tenant_id)
 
-    result = await db.execute(query)
-    records = list(result.scalars().all())
-
-    total_requests = len(records)
-    total_prompt = sum(r.prompt_tokens for r in records)
-    total_completion = sum(r.completion_tokens for r in records)
-    total_tokens = sum(r.total_tokens for r in records)
-    total_cost = sum(r.cost_cents for r in records)
-
-    by_model: dict[str, UsageSummaryByModel] = {}
-    for record in records:
-        if record.model not in by_model:
-            by_model[record.model] = UsageSummaryByModel(requests=0, total_tokens=0, cost_cents=0)
-        entry = by_model[record.model]
-        by_model[record.model] = UsageSummaryByModel(
-            requests=entry.requests + 1,
-            total_tokens=entry.total_tokens + record.total_tokens,
-            cost_cents=entry.cost_cents + record.cost_cents,
-        )
+    rows = (await db.execute(query)).all()
 
     return UsageSummaryResponse(
         tenant_id=tenant_id,
         period_start=period_start,
         period_end=period_end,
-        total_requests=total_requests,
-        total_prompt_tokens=total_prompt,
-        total_completion_tokens=total_completion,
-        total_tokens=total_tokens,
-        total_cost_cents=total_cost,
-        by_model=by_model,
+        total_requests=sum(r[1] for r in rows),
+        total_prompt_tokens=sum(r[2] for r in rows),
+        total_completion_tokens=sum(r[3] for r in rows),
+        total_tokens=sum(r[4] for r in rows),
+        total_cost_cents=to_cents(int(sum(r[5] for r in rows))),
+        by_model={
+            r[0]: UsageSummaryByModel(requests=r[1], total_tokens=r[4], cost_cents=to_cents(int(r[5])))
+            for r in rows
+        },
     )

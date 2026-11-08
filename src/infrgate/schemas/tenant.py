@@ -19,6 +19,9 @@ class TenantConfigSchema(BaseModel):
     allowed_models: list[str] | None = None
     rpm_limit: int | None = None
     tpm_limit: int | None = None
+    webhook_url: str | None = Field(
+        default=None, pattern="^https?://", description="Receives spend alerts"
+    )
 
 
 class TenantCreateRequest(BaseModel):
@@ -61,7 +64,7 @@ class TenantResponse(BaseModel):
     plan: str
     status: str
     spend_cap_cents: int | None
-    current_spend_cents: int
+    current_spend_cents: float
     config: dict[str, Any]
     created_at: datetime
     updated_at: datetime

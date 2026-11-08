@@ -15,6 +15,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
 from infrgate.db.models import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from infrgate.money import current_billing_period, to_cents, to_microcents
 
 
 class Tenant(Base, UUIDPrimaryKeyMixin, TimestampMixin):
@@ -26,10 +27,24 @@ class Tenant(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     plan: Mapped[str] = mapped_column(String(50), nullable=False, server_default="free")
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="active")
     spend_cap_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    current_spend_cents: Mapped[int] = mapped_column(
-        BigInteger, nullable=False, server_default="0"
+    # Spend for `spend_period` only; a new month implicitly starts from zero.
+    current_spend_microcents: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
     )
+    spend_period: Mapped[str | None] = mapped_column(String(7), nullable=True)
     config: Mapped[dict] = mapped_column(JSON().with_variant(JSONB, "postgresql"), nullable=False, server_default="{}")
+
+    @property
+    def current_spend_cents(self) -> float:
+        """This month's spend in cents. Last month's total reads as zero."""
+        if self.spend_period != current_billing_period():
+            return 0.0
+        return to_cents(self.current_spend_microcents or 0)
+
+    @current_spend_cents.setter
+    def current_spend_cents(self, cents: float) -> None:
+        self.current_spend_microcents = to_microcents(cents)
+        self.spend_period = current_billing_period()
 
     # ── Relationships ─────────────────────────────────────────────────────
     api_keys = relationship("ApiKey", back_populates="tenant", cascade="all, delete-orphan")

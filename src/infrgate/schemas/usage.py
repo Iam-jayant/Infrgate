@@ -26,7 +26,7 @@ class UsageRecordResponse(BaseModel):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
-    cost_cents: int
+    cost_cents: float
     status: str
     latency_ms: int | None
     created_at: datetime
@@ -37,7 +37,7 @@ class UsageSummaryByModel(BaseModel):
 
     requests: int
     total_tokens: int
-    cost_cents: int
+    cost_cents: float
 
 
 class UsageSummaryResponse(BaseModel):
@@ -50,5 +50,5 @@ class UsageSummaryResponse(BaseModel):
     total_prompt_tokens: int
     total_completion_tokens: int
     total_tokens: int
-    total_cost_cents: int
+    total_cost_cents: float
     by_model: dict[str, UsageSummaryByModel]
