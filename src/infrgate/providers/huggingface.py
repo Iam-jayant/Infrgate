@@ -244,7 +244,7 @@ class HuggingFaceAdapter(ProviderAdapter):
             request_id=request_id,
         )
 
-        if status in (401, 403):
+        if status in (401, 402, 403):  # 402: provider account out of credit
             raise ProviderAuthError("huggingface")
         elif status == 429:
             raise ProviderRateLimitError("huggingface")

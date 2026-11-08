@@ -588,15 +588,15 @@
                     <input type="password" id="apiKey" class="input-light" placeholder="Tenant API Key"
                         style="width: 220px;">
                     <select id="modelSelect" class="input-light">
-                        <option value="gpt-4o-mini">gpt-4o-mini</option>
+                        <option value="infrgate/fast" selected>infrgate/fast (auto-routed)</option>
                         <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-                        <option value="Qwen/Qwen2.5-72B-Instruct" selected>Qwen/Qwen2.5-72B-Instruct (HF)</option>
+                        <option value="Qwen/Qwen2.5-72B-Instruct">Qwen/Qwen2.5-72B-Instruct (HF)</option>
                     </select>
                 </div>
             </div>
             <div class="demo-note" style="padding: 12px 24px; background: #2a1100; border-bottom: 1px solid #331500; font-size: 0.9rem; color: var(--primary); display: flex; align-items: center; gap: 8px;">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
-                <span>Note: Only <strong style="font-family: 'IBM Plex Mono', monospace;">Qwen/Qwen2.5-72B-Instruct</strong> is fully configured for this demo. Other models may not respond.</span>
+                <span>Note: <strong style="font-family: 'IBM Plex Mono', monospace;">infrgate/fast</strong> routes across the configured providers. Other models depend on which providers have keys and credit.</span>
             </div>
 
             <!-- Chat Area -->
