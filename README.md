@@ -1,106 +1,101 @@
 <div align="center">
   <h1>InfrGate</h1>
-  <p><strong>Intelligent inference control plane for Large Language Models.</strong></p>
-  
-  [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+  <p><strong>A multi-tenant gateway for Large Language Model APIs.</strong></p>
+
+  [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
   [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=flat&logo=fastapi)](https://fastapi.tiangolo.com)
   [![Next.js](https://img.shields.io/badge/Next.js-000000?style=flat&logo=next.js&logoColor=white)](https://nextjs.org/)
-  
-  [Website & Demo](http://infrgate.vercel.app/) • [Documentation](#architecture) • [API Reference](#api-reference)
+
+  [Website](http://infrgate.vercel.app/) • [Architecture](#architecture) • [Getting started](#getting-started) • [API](#api)
 </div>
 
-<br />
-
-**InfrGate** is a scalable, reliable API gateway and proxy for Large Language Models (LLMs) featuring robust tenant isolation, rate limiting, and observability. It acts as a drop-in replacement for OpenAI's SDK, instantly upgrading your application with enterprise-grade infrastructure.
-
 ---
 
-## Live Environments
+## What it does
 
-- **Landing Page & Overview:** [http://infrgate.vercel.app/](http://infrgate.vercel.app/)
-- **Live Gateway API (Backend):** `https://infrgate.onrender.com/v1/chat/completions`
-- **Demo Tenant API Key:** `365c7a7b.ZZVujqiq-gWiHWJWAcqxz8x8QrwiRi4rWOFr5DMVr1I`
+Applications that call several LLM providers keep rebuilding the same infrastructure. InfrGate puts it behind one OpenAI-compatible endpoint:
 
----
-
-## The Problem & Solution
-
-Applications integrating multiple LLM providers repeatedly solve the same infrastructure problems: API authentication and tenant isolation, provider selection and routing, failover, rate limits and spend caps, and usage accounting. 
-
-**InfrGate** centralizes those concerns behind a single OpenAI-compatible backend gateway. Client applications simply point their OpenAI SDKs to the InfrGate URL instead of `api.openai.com`, and instantly gain automatic failover, cost controls, and tenant isolation. 
+- **Tenants and API keys.** Hashed keys, per-plan model allowlists, per-tenant overrides.
+- **Limits.** Sliding-window requests and tokens per minute; monthly spend caps with webhook alerts.
+- **Idempotency.** A retried request with the same `Idempotency-Key` does not call the provider twice.
+- **Routing and failover.** Health-aware ranking, retries with backoff, a shared circuit breaker, and failover across providers.
+- **Streaming.** Server-Sent Events, with usage recorded even if the client disconnects.
+- **Accounting and observability.** A PostgreSQL usage ledger, Prometheus metrics, structured logs.
 
 ## Architecture
 
-This project is built to scale out-of-the-box utilizing serverless & managed infrastructure:
-
-- **Frontend Application:** A highly interactive, dark brutalist React application built with **Next.js** and deployed on **Vercel**.
-- **Unified Gateway (API):** Hosted on **Render** as a high-performance containerized Docker service built on **FastAPI**.
-- **Primary Database:** **Supabase** (Managed PostgreSQL) acts as the system of record. It securely stores tenant API keys, model configurations, and the durable token usage ledger.
-- **State & Rate Limiting:** **Upstash** (Serverless Redis) provides sub-millisecond ephemeral state for Token Bucket rate limiting and sliding-window circuit breakers.
-- **Provider Multiplexing:** Seamlessly routes between **Hugging Face** (via `router.huggingface.co`), **Google Gemini**, and **OpenAI**.
-
-### Flow Architecture
-
 ```mermaid
 graph TD
-    Client["Client Request (OpenAI SDK)"] --> API["InfrGate Gateway (FastAPI)"]
-    API --> Auth["Authentication & Tenant Isolation (Supabase)"]
-    Auth --> RateLimit["Rate Limiting & Policy Check (Upstash Redis)"]
-    RateLimit --> Router["Intelligent Routing Engine"]
-    Router --> Execute["Provider Execution (Timeout, Retry, Failover)"]
-    Execute --> Persist["Idempotent Usage Persistence"]
-    Persist --> Worker["Background Processing (SKIP LOCKED Queue on Postgres)"]
-    
-    style Client fill:#141414,stroke:#333,stroke-width:2px,color:#fff
-    style API fill:#ff5500,stroke:#333,stroke-width:2px,color:#fff
-    style Router fill:#1e1e1e,stroke:#333,stroke-width:2px,color:#fff
+    Client["Client (OpenAI SDK or HTTP)"] --> Auth["Auth: key prefix + SHA-256"]
+    Auth --> Limits["RPM limit, model allowlist"]
+    Limits --> Claim["Claim Idempotency-Key (Postgres)"]
+    Claim --> Policy["Spend cap, TPM limit"]
+    Policy --> Route["Resolve, filter and score providers (Redis)"]
+    Route --> Call["Provider call: timeout, retry, failover"]
+    Call --> Settle["Settle ledger and spend in one transaction"]
+    Settle --> Jobs["Spend alerts: SKIP LOCKED worker"]
 ```
 
-## Engineering Highlights
+PostgreSQL is the system of record. Redis holds only rebuildable state (rate-limit windows, breaker state, health scores), and the gateway keeps serving if Redis is down.
 
-### Claim-First Idempotency and CAS Races
-Network retries often cause double-billing. The naive approach to idempotency fails under concurrency. InfrGate uses a claim-first model with tenant-scoped Composite Unique Constraints (`UNIQUE(tenant_id, idempotency_key)`). Before calling a provider, the gateway inserts a `pending` ledger row. If a concurrent duplicate arrives, a Compare-and-Swap (CAS) update reclaims abandoned leases using a 90-second lease window.
+### Routing
 
-### Resilient Async Cancellation
-During mid-flight provider execution, if a client disconnected or the server timed out, the resulting `asyncio.CancelledError` would skip standard exception blocks. By catching it explicitly and wrapping cleanup blocks in `anyio.CancelScope(shield=True)`, the gateway guarantees the usage ledger is always transitioned to a `partial` or `failed` state.
+A model name resolves to every enabled provider that lists it. `infrgate/fast` is a shared alias served by Gemini (`gemini-2.5-flash`), OpenAI (`gpt-4o-mini`) and Hugging Face (`Qwen/Qwen2.5-72B-Instruct`), so it can fail over between them. A concrete model name such as `gpt-4o` has a single provider.
 
-### Sliding-Window Circuit Breakers
-Hardened with intelligent state transitions (`CLOSED` -> `OPEN` -> `HALF_OPEN`), ensuring that degraded upstream providers do not cause cascading failures within the gateway.
+Only providers whose API key is configured take part.
 
-## Tech Stack
+### Idempotency
 
-| Component | Technology | Rationale |
-| :--- | :--- | :--- |
-| **Frontend** | Next.js, React, Tailwind | Best-in-class developer experience for interactive web apps. |
-| **Backend/Gateway** | Python 3.12, FastAPI | Async-first ecosystem, dominant in AI/ML stacks with native validation. |
-| **Database** | PostgreSQL (Supabase) | System of record for strict relational guarantees. |
-| **Message Queue**| Postgres `SKIP LOCKED` | Removes the need for Kafka/RabbitMQ while remaining transactionally sound. |
-| **Cache/State** | Redis (Upstash) | Fast ephemeral state for rate limits and circuit breakers. |
+| Situation | Response |
+|---|---|
+| First request | Runs, and the result is stored |
+| Same key and body, finished | Stored response, with `Idempotency-Replayed: true` |
+| Same key and body, still running | `409` with `Retry-After` |
+| Same key, different body | `422` |
+| Previous attempt failed or was interrupted | Runs again |
+| Owner crashed | Claim can be taken over after 180 s |
 
-## Getting Started (Local Development)
+This prevents duplicate calls through the gateway. It cannot make the upstream provider exactly-once: if the gateway dies after the provider answers but before the result is stored, a retry calls the provider again.
 
-### 1. Gateway & Backend
+## Getting started
 
-1. **Install dependencies:**
-   ```bash
-   poetry install
-   ```
-2. **Configure environment:**
-   ```bash
-   cp .env.example .env
-   # Add your HUGGINGFACE_API_KEY, Supabase POSTGRES_URL, and Upstash REDIS_URL
-   ```
-3. **Run migrations:**
-   ```bash
-   poetry run alembic upgrade head
-   ```
-4. **Start Gateway and Worker:**
-   ```bash
-   poetry run infrgate
-   poetry run python -m infrgate.worker.cli
-   ```
+### With Docker
 
-### 2. Frontend Web App
+```bash
+cp .env.example .env      # set ADMIN_API_KEY and at least one provider key
+docker compose up -d --build
+```
+
+The gateway runs migrations on start and serves a demo page at <http://localhost:8000/> and API docs at <http://localhost:8000/docs>.
+
+### Without Docker
+
+Needs Python 3.11+, PostgreSQL and Redis.
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -e ".[dev]"     # Windows: .venv\Scripts\pip
+cp .env.example .env
+alembic upgrade head
+infrgate                              # gateway
+python -m infrgate.worker             # worker, in a second terminal
+```
+
+### Create a tenant and key
+
+```bash
+curl -X POST http://localhost:8000/admin/tenants \
+  -H "Authorization: Bearer $ADMIN_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "demo", "plan": "standard", "spend_cap_cents": 500}'
+
+curl -X POST http://localhost:8000/admin/tenants/<tenant-id>/api-keys \
+  -H "Authorization: Bearer $ADMIN_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "local"}'
+```
+
+The full key is shown once, in that response.
+
+### Landing page
 
 ```bash
 cd Frontend
@@ -108,34 +103,53 @@ pnpm install
 pnpm run dev
 ```
 
+## API
+
+`POST /v1/chat/completions`
+
+```bash
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $INFRGATE_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "infrgate/fast", "messages": [{"role": "user", "content": "Hello"}], "stream": true}'
+```
+
+Text chat only: `model`, `messages`, `temperature`, `top_p`, `max_tokens`, `stop`, `stream`. Tool calling, images and embeddings are not supported.
+
+| Admin and operations | |
+|---|---|
+| `/admin/tenants`, `/admin/tenants/{id}/api-keys` | Tenant and key management |
+| `/admin/usage`, `/admin/usage/summary` | Usage ledger and aggregates |
+| `/admin/providers`, `/admin/providers/health` | Provider config and breaker state |
+| `/admin/routing/decisions` | Recent routing decisions |
+| `/health/live`, `/health/ready`, `/metrics` | Probes and Prometheus metrics (unauthenticated: restrict at the network) |
+
+## SDKs
+
+- [`sdk/`](sdk/) — Python client for the gateway and its admin API.
+- [`packages/sdk/`](packages/sdk/) — `inference-by-infrgate`, standalone TypeScript versions of the control-plane primitives (in-memory; does not require the gateway).
+
 ## Testing
 
-The project maintains **82 passing tests** across unit, integration, and load suites.
-
-To run the test suite:
 ```bash
-poetry run pytest -v
+pytest                                   # gateway: in-memory SQLite and fake Redis
+cd sdk && pytest                         # Python SDK
+cd packages/sdk && npm test              # TypeScript SDK
 ```
 
-## API Reference
+## Known limitations
 
-**POST `/v1/chat/completions`**
+- Spend caps are checked before a call and charged after it, so concurrent requests can overshoot a cap.
+- TPM counts estimated prompt tokens, not completion tokens.
+- Token counts for interrupted streams are estimates.
+- Provider prices are seeded values in `provider_configs`; check them against current price lists. Hugging Face is priced at zero, so spend caps do not limit it.
 
-Use your standard OpenAI SDK or send a raw cURL request:
+## Design documents
 
-```bash
-curl -X POST https://infrgate.onrender.com/v1/chat/completions \
-  -H "Authorization: Bearer 365c7a7b.ZZVujqiq-gWiHWJWAcqxz8x8QrwiRi4rWOFr5DMVr1I" \
-  -H "Idempotency-Key: req-$(uuidgen)" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "Qwen/Qwen2.5-72B-Instruct",
-    "messages": [{"role": "user", "content": "Explain quantum computing in one sentence."}],
-    "stream": true
-  }'
-```
+Specifications are in [`supporting_docs/`](supporting_docs/), including a table of where the implementation differs.
 
 ---
 <div align="center">
-  <sub>Built by the InfrGate Team.</sub>
+  <sub>MIT licensed.</sub>
 </div>

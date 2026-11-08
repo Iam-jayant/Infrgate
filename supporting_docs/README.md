@@ -84,3 +84,16 @@ These specifications are the **design contract**. Implementation must conform to
 | `README.md` | Repository entry point |
 | Source code | Implementation of the spec |
 | Tests | Executable verification of the spec |
+
+---
+
+## Where the implementation differs from these specs
+
+| Topic | Spec | Implementation |
+|---|---|---|
+| Money | `cost_cents` bigint | Integer micro-cents (`cost_microcents`); APIs still report cents |
+| Monthly reset | Scheduled job zeroes spend | `spend_period` column; a new month starts from zero on first use |
+| Idempotency on failure | Replays failed responses | Only successes are replayed; failures release the key |
+| Reused key, different body | Not specified | `422 idempotency_key_reuse` |
+| Lease | 90 s | 180 s, with a heartbeat during long streams |
+| Usage aggregation job | Worker job | Not needed: `/admin/usage/summary` aggregates in SQL |
