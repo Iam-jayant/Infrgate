@@ -3,8 +3,8 @@ import json
 
 @pytest.mark.asyncio
 async def test_get_routing_decisions(client, mock_redis):
-    # Setup mock redis data
-    mock_redis.lrange.return_value = [
+    await mock_redis.lpush(
+        "infrgate:routing_decisions",
         json.dumps({
             "request_id": "test-req-1",
             "requested_model": "gpt-4o",
@@ -15,8 +15,8 @@ async def test_get_routing_decisions(client, mock_redis):
             "scores": {"openai": {"total": 0.9}},
             "timestamp": "2026-08-21T10:00:00Z",
             "tenant_id": "tenant-1"
-        })
-    ]
+        }),
+    )
     
     headers = {"Authorization": "Bearer test-admin-key"}
     response = await client.get("/admin/routing/decisions", headers=headers)

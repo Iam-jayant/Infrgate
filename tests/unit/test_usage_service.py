@@ -9,7 +9,7 @@ import uuid
 import pytest
 
 from infrgate.providers.base import ProviderResponse
-from infrgate.services.usage_service import calculate_cost_cents, estimate_prompt_tokens
+from infrgate.services.usage_service import calculate_cost_microcents, estimate_prompt_tokens
 
 
 class TestTokenEstimation:
@@ -43,10 +43,16 @@ class TestCostCalculation:
 
     def test_free_model_zero_cost(self):
         """Free-tier Gemini models cost $0."""
-        cost = calculate_cost_cents("gemini-2.0-flash", 1000, 500, {})
+        cost = calculate_cost_microcents("gemini-2.0-flash", 1000, 500, {})
         assert cost == 0
 
     def test_unknown_model_zero_cost(self):
         """Unknown models default to zero cost."""
-        cost = calculate_cost_cents("unknown-model", 1000, 500, {})
+        cost = calculate_cost_microcents("unknown-model", 1000, 500, {})
         assert cost == 0
+
+    def test_sub_cent_cost_is_kept(self):
+        """A request costing a fraction of a cent must not round to zero."""
+        rates = {"m": {"prompt": 0.015, "completion": 0.06}}  # cents per 1K
+        assert calculate_cost_microcents("m", 1000, 1000, rates) == 75_000  # 0.075 cents
+

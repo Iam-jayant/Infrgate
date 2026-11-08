@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
+import fakeredis.aioredis
 import httpx
 import pytest
 import pytest_asyncio
@@ -108,7 +109,12 @@ async def setup_tenant(client):
     """Create a tenant and API key for testing."""
     resp = await client.post(
         "/admin/tenants",
-        json={"name": "Test Corp", "plan": "standard", "spend_cap_cents": 10000},
+        json={
+            "name": "Test Corp",
+            "plan": "standard",
+            "spend_cap_cents": 10000,
+            "config": {"allowed_models": ["gemini-2.0-flash"]},
+        },
         headers={"Authorization": "Bearer test-admin-key"},
     )
     assert resp.status_code == 201
@@ -130,21 +136,13 @@ async def setup_tenant(client):
 
 @pytest.fixture
 def mock_redis():
-    """Provide a mock Redis client for unit tests."""
-    redis = AsyncMock()
-    redis.hgetall = AsyncMock(return_value={})
-    redis.hincrby = AsyncMock(return_value=1)
-    redis.hset = AsyncMock()
-    redis.expire = AsyncMock()
-    
-    pipe = MagicMock()
-    redis.pipeline = MagicMock(return_value=pipe)
+    """
+    In-memory Redis configured exactly like production (decode_responses=True).
 
-    pipe.__aenter__ = AsyncMock(return_value=pipe)
-    pipe.__aexit__ = AsyncMock(return_value=False)
-    pipe.execute = AsyncMock(return_value=[0, 0, True, True])
-
-    return redis
+    A mock that always returns {} hid a bug where the circuit breaker read
+    byte keys from a str-decoding client and so never opened.
+    """
+    return fakeredis.aioredis.FakeRedis(decode_responses=True)
 
 
 # ── Test tenant & API key factories ──────────────────────────────────────

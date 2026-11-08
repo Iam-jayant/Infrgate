@@ -3,13 +3,14 @@ Locust load testing script for InfrGate.
 Simulates realistic inference traffic to test routing, failover, and metrics.
 """
 
-from locust import HttpUser, task, between, events
-import json
-import uuid
+import os
 
-# Hardcoded tenant ID/API key for local load testing based on seed data
-TENANT_ID = "00000000-0000-0000-0000-000000000001"
-API_KEY = "sk-test-123"
+from locust import HttpUser, between, task
+
+# Create a tenant and key through the admin API, then export it before running.
+# The tenant's RPM limit applies, so raise it or expect 429s.
+API_KEY = os.environ["INFRGATE_API_KEY"]
+MODEL = os.environ.get("INFRGATE_MODEL", "infrgate/fast")
 
 class InferenceUser(HttpUser):
     wait_time = between(0.1, 1.0)
@@ -25,7 +26,7 @@ class InferenceUser(HttpUser):
     def simple_chat_completion(self):
         """Simulate a simple non-streaming chat completion request"""
         payload = {
-            "model": "gpt-3.5-turbo",
+            "model": MODEL,
             "messages": [
                 {"role": "user", "content": "Hello, what time is it?"}
             ],
@@ -42,7 +43,7 @@ class InferenceUser(HttpUser):
     def streaming_chat_completion(self):
         """Simulate a streaming chat completion request"""
         payload = {
-            "model": "gpt-3.5-turbo",
+            "model": MODEL,
             "messages": [
                 {"role": "user", "content": "Write a short poem about the sea."}
             ],

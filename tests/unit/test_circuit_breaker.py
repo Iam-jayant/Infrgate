@@ -8,7 +8,7 @@ async def test_circuit_breaker_full_cycle(mock_redis):
     # We will use fakeredis if available, or just a mock dict for redis in this test since the logic
     # uses HINCRBY, EXPIRE etc.
     import fakeredis.aioredis
-    redis = fakeredis.aioredis.FakeRedis()
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     
     provider = "flaky-test"
     cb_config = CircuitBreakerConfig(failure_threshold=3, recovery_timeout_s=1.0, success_threshold=2)
@@ -55,7 +55,7 @@ async def test_circuit_breaker_bypasses_open_provider(mock_redis):
     import fakeredis.aioredis
     from fastapi import HTTPException
     
-    redis = fakeredis.aioredis.FakeRedis()
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     provider_name = "test-open-provider"
     cb_config = CircuitBreakerConfig(failure_threshold=1, recovery_timeout_s=30, success_threshold=1)
     

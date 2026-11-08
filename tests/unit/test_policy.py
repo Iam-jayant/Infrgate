@@ -52,7 +52,7 @@ class TestModelAuthorization:
         """When no config override, plan defaults are used."""
         tenant = _make_tenant(plan="free", config={})
         models = resolve_allowed_models(tenant)
-        assert "gemini-2.0-flash" in models
+        assert "gemini-2.5-flash" in models
 
     def test_config_override_models(self):
         """Config override takes precedence over plan defaults."""

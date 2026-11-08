@@ -1,5 +1,5 @@
+import fakeredis.aioredis
 import pytest
-from unittest.mock import AsyncMock
 from infrgate.services.scoring import ewma_update, record_health_signal, get_health_signals, calculate_score, HealthSignals, RoutingWeights
 from infrgate.services.reliability import EligibleProvider, TimeoutConfig, RetryPolicy
 from infrgate.db.models.provider_config import ProviderConfig
@@ -11,27 +11,15 @@ def test_ewma_update():
 
 @pytest.mark.asyncio
 async def test_record_and_get_health_signal():
-    redis = AsyncMock()
-    
-    # Setup mock returns
-    redis.hgetall.side_effect = [
-        {}, # record_health_signal 1
-        {}, # get_health_signals 1 (circuit)
-        {b"ewma_latency_ms": b"100.0", b"ewma_error_rate": b"0.0"}, # get_health_signals 1 (health)
-        {b"ewma_latency_ms": b"100.0", b"ewma_error_rate": b"0.0"}, # record_health_signal 2
-        {}, # get_health_signals 2 (circuit)
-        {b"ewma_latency_ms": b"150.0", b"ewma_error_rate": b"0.5"}, # get_health_signals 2 (health)
-    ]
-    
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+
     await record_health_signal(redis, "test_provider", 100, False, alpha=1.0)
-    assert redis.hset.called
-    
     signals = await get_health_signals(redis, "test_provider")
     assert signals.ewma_latency_ms == 100.0
     assert signals.ewma_error_rate == 0.0
 
+    # Second sample is blended with the stored one, not taken raw.
     await record_health_signal(redis, "test_provider", 200, True, alpha=0.5)
-    
     signals = await get_health_signals(redis, "test_provider")
     assert signals.ewma_latency_ms == 150.0
     assert signals.ewma_error_rate == 0.5

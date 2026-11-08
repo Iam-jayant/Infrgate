@@ -8,8 +8,16 @@ import datetime
 from infrgate.db.models.tenant import Tenant
 
 @pytest.mark.asyncio
-async def test_duplicate_key_concurrent_requests(client: AsyncClient, setup_tenant):
+async def test_duplicate_key_concurrent_requests(client: AsyncClient, setup_tenant, mock_registry):
     tenant, api_key = setup_tenant
+    adapter = mock_registry.get('gemini')
+    response = adapter.complete.return_value
+
+    async def slow_complete(request):
+        await asyncio.sleep(0.3)  # Keep the first claim pending
+        return response
+
+    adapter.complete.side_effect = slow_complete
     idempotency_key = 'test-concurrent-123'
 
     async def make_request():
@@ -56,7 +64,7 @@ async def test_duplicate_key_interleaved_cas_race(client: AsyncClient, setup_ten
         model='gemini-2.0-flash',
         request_id=uuid.uuid4(),
         status='pending',
-        claimed_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=100)
+        claimed_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=300)
     )
     db_session.add(pending_row)
     await db_session.commit()
@@ -134,69 +142,9 @@ async def test_idempotency_benign_post_finalize_error_no_double_finalize(client:
     assert 'idempotency_finalize_failed_on_error' not in caplog.text
 
 @pytest.mark.asyncio
-async def test_idempotency_cancel_during_finalize_leaves_row_completed(setup_tenant, db_session, monkeypatch, caplog):
-    # This test directly tests the FastAPI endpoint with an asyncio.Task cancellation,
-    # so we'll use an async test client and explicitly cancel the request.
-    from httpx import AsyncClient
-    import asyncio
-    from infrgate.main import app
-
-    tenant, api_key = setup_tenant
-    idempotency_key = 'cancel-finalize-key-123'
-    
-    # We want to mock finalize_request to sleep and then get cancelled.
-    import infrgate.api.v1.chat_completions as cc
-    original_finalize = cc.finalize_request
-    
-    finalize_started = asyncio.Event()
-
-    async def mock_finalize(*args, **kwargs):
-        finalize_started.set()
-        # Sleep to keep it 'in flight' while we cancel the parent task
-        await asyncio.sleep(0.5)
-        # Call original to actually do the DB update, simulating completion
-        await original_finalize(*args, **kwargs)
-
-    monkeypatch.setattr(cc, 'finalize_request', mock_finalize)
-    
-    # We need to hit the endpoint via AsyncClient and cancel the request mid-flight.
-    # But AsyncClient cancellation might not reliably cancel the ASGI task depending on the server.
-    # A cleaner way to test shielding in Starlette/FastAPI without a real server is to just call
-    # the endpoint function directly, or use a background task. 
-    # Actually, httpx.AsyncClient with app=app will cancel the endpoint task if we cancel the client request task!
-    
-    async with AsyncClient(app=app, base_url='http://test') as client:
-        task = asyncio.create_task(client.post(
-            '/v1/chat/completions',
-            json={'model': 'gemini-2.0-flash', 'messages': [{'role': 'user', 'content': 'hi'}]},
-            headers={'Authorization': f'Bearer {api_key}', 'Idempotency-Key': idempotency_key},
-        ))
-        
-        # Wait until finalize_request has definitely started
-        await finalize_started.wait()
-        task.cancel()
-        
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-            
-    # Give the shielded finalize_request time to complete
-    await asyncio.sleep(0.6)
-    
-    # Check the ledger
-    stmt = select(UsageLedger).where(UsageLedger.idempotency_key == idempotency_key)
-    result = await db_session.execute(stmt)
-    row = result.scalar_one_or_none()
-    
-    assert row is not None
-    assert row.status == 'completed'@pytest.mark.asyncio
 async def test_idempotency_cancel_during_finalize_leaves_row_completed(client, setup_tenant, db_session, monkeypatch, caplog):
     # This test directly tests the FastAPI endpoint with an asyncio.Task cancellation,
     # so we'll explicitly cancel the request task.
-    import asyncio
-    from infrgate.db.models.usage_ledger import UsageLedger
-    from sqlalchemy import select
 
     tenant, api_key = setup_tenant
     idempotency_key = 'cancel-finalize-key-123'
@@ -244,10 +192,6 @@ async def test_idempotency_cancel_during_finalize_leaves_row_completed(client, s
 
 @pytest.mark.asyncio
 async def test_idempotency_cancel_mid_flight_non_streaming_leaves_row_partial(client, setup_tenant, db_session, monkeypatch):
-    import asyncio
-    from infrgate.db.models.usage_ledger import UsageLedger
-    from sqlalchemy import select
-    import infrgate.services.reliability as reliability
     import infrgate.api.v1.chat_completions as cc
 
     tenant, api_key = setup_tenant
@@ -272,20 +216,15 @@ async def test_idempotency_cancel_mid_flight_non_streaming_leaves_row_partial(cl
         pass # Transport might raise an exception when the app raises CancelledError
     
     # Check the ledger
-    stmt = select(UsageLedger).where(UsageLedger.idempotency_key == idempotency_key)
-    result = await db_session.execute(stmt)
-    row = result.scalar_one_or_none()
-    
-    assert row is not None
+    stmt = select(UsageLedger).where(UsageLedger.tenant_id == uuid.UUID(tenant['id']))
+    row = (await db_session.execute(stmt)).scalar_one()
+
     assert row.status == 'partial'
+    assert row.idempotency_key is None  # Released, so a retry runs again
 
 
 @pytest.mark.asyncio
 async def test_idempotency_cancel_mid_flight_streaming_leaves_row_partial(client, setup_tenant, db_session, monkeypatch):
-    import asyncio
-    from infrgate.db.models.usage_ledger import UsageLedger
-    from sqlalchemy import select
-    import infrgate.services.reliability as reliability
     import infrgate.api.v1.chat_completions as cc
 
     tenant, api_key = setup_tenant
@@ -307,9 +246,8 @@ async def test_idempotency_cancel_mid_flight_streaming_leaves_row_partial(client
         pass
     
     # Check the ledger
-    stmt = select(UsageLedger).where(UsageLedger.idempotency_key == idempotency_key)
-    result = await db_session.execute(stmt)
-    row = result.scalar_one_or_none()
-    
-    assert row is not None
+    stmt = select(UsageLedger).where(UsageLedger.tenant_id == uuid.UUID(tenant['id']))
+    row = (await db_session.execute(stmt)).scalar_one()
+
     assert row.status == 'partial'
+    assert row.idempotency_key is None  # Released, so a retry runs again
