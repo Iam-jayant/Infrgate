@@ -71,7 +71,7 @@ class OpenAIAdapter(ProviderAdapter):
             )
         except httpx.TimeoutException:
             raise ProviderTimeoutError("openai", 30.0)
-        except httpx.ConnectError as e:
+        except httpx.TransportError as e:
             raise ProviderError(
                 message=f"Failed to connect to OpenAI: {e}",
                 provider="openai",
@@ -171,7 +171,7 @@ class OpenAIAdapter(ProviderAdapter):
 
         except httpx.TimeoutException:
             raise ProviderTimeoutError("openai", 30.0)
-        except httpx.ConnectError as e:
+        except httpx.TransportError as e:
             raise ProviderError(
                 message=f"Failed to connect to OpenAI: {e}",
                 provider="openai",

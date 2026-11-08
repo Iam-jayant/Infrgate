@@ -78,12 +78,12 @@ class GeminiAdapter(ProviderAdapter):
             resp = await self._client.post(
                 url,
                 json=body,
-                params={"key": self._api_key},
+                headers={"x-goog-api-key": self._api_key},  # Never in the URL: URLs get logged
                 timeout=60.0,
             )
         except httpx.TimeoutException:
             raise ProviderTimeoutError("gemini", 60.0)
-        except httpx.ConnectError as e:
+        except httpx.TransportError as e:
             raise ProviderError(
                 message=f"Failed to connect to Gemini: {e}",
                 provider="gemini",
@@ -127,7 +127,8 @@ class GeminiAdapter(ProviderAdapter):
                 "POST",
                 url,
                 json=body,
-                params={"key": self._api_key, "alt": "sse"},
+                params={"alt": "sse"},
+                headers={"x-goog-api-key": self._api_key},
                 timeout=60.0,
             ) as resp:
                 if resp.status_code != 200:
@@ -189,7 +190,7 @@ class GeminiAdapter(ProviderAdapter):
 
         except httpx.TimeoutException:
             raise ProviderTimeoutError("gemini", 60.0)
-        except httpx.ConnectError as e:
+        except httpx.TransportError as e:
             raise ProviderError(
                 message=f"Failed to connect to Gemini: {e}",
                 provider="gemini",

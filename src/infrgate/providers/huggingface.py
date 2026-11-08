@@ -71,7 +71,7 @@ class HuggingFaceAdapter(ProviderAdapter):
             )
         except httpx.TimeoutException:
             raise ProviderTimeoutError("huggingface", 30.0)
-        except httpx.ConnectError as e:
+        except httpx.TransportError as e:
             raise ProviderError(
                 message=f"Failed to connect to Hugging Face: {e}",
                 provider="huggingface",
@@ -171,7 +171,7 @@ class HuggingFaceAdapter(ProviderAdapter):
 
         except httpx.TimeoutException:
             raise ProviderTimeoutError("huggingface", 30.0)
-        except httpx.ConnectError as e:
+        except httpx.TransportError as e:
             raise ProviderError(
                 message=f"Failed to connect to Hugging Face: {e}",
                 provider="huggingface",

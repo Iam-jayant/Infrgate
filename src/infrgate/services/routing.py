@@ -20,12 +20,18 @@ from infrgate.services.reliability import (
 )
 
 
-def _get_aliases(config: ProviderConfig, model: str) -> list[str]:
-    """Extract aliases for a given model from the config."""
-    for m in config.models:
-        if m.get("model_id") == model or model in m.get("aliases", []):
-            return m.get("aliases", [])
-    return []
+def _upstream_model(config: ProviderConfig, model: str) -> str | None:
+    """
+    The name this provider knows the requested model by, or None if its
+    config does not list it. An exact model_id wins over an alias.
+    """
+    for entry in config.models:
+        if entry.get("model_id") == model:
+            return model
+    for entry in config.models:
+        if model in entry.get("aliases", []):
+            return entry["model_id"]
+    return None
 
 
 def resolve_providers(
@@ -45,13 +51,11 @@ def resolve_providers(
         if not adapter:
             continue
 
-        supported_by_adapter = model in adapter.supported_models
-        supported_in_config = any(
-            m.get("model_id") == model or model in m.get("aliases", [])
-            for m in config.models
-        )
+        upstream_model = _upstream_model(config, model)
+        if upstream_model is None and model in adapter.supported_models:
+            upstream_model = model
 
-        if supported_by_adapter or supported_in_config:
+        if upstream_model is not None:
             t_cfg = config.timeout_config or {}
             timeout_config = TimeoutConfig(
                 connect_timeout_s=t_cfg.get("connect_timeout_s", 5.0),
@@ -67,6 +71,7 @@ def resolve_providers(
                     config=config,
                     timeout_config=timeout_config,
                     retry_policy=retry_policy,
+                    upstream_model=upstream_model,
                 )
             )
 

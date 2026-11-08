@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from infrgate.exceptions import InfrGateError, RateLimitExceeded
+from infrgate.exceptions import InfrGateError
 
 logger = structlog.get_logger()
 
@@ -36,7 +36,7 @@ def register_error_handlers(app: FastAPI) -> None:
         )
 
         headers = {}
-        if isinstance(exc, RateLimitExceeded):
+        if getattr(exc, "retry_after", None):
             headers["Retry-After"] = str(exc.retry_after)
 
         return JSONResponse(

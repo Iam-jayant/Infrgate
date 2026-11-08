@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import random
 import time
-from dataclasses import dataclass, field
+import uuid
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, AsyncGenerator
@@ -17,8 +18,10 @@ from typing import Any, AsyncGenerator
 import structlog
 from fastapi import HTTPException
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from infrgate.exceptions import (
+    ProviderAuthError,
     ProviderError,
     ProviderRateLimitError,
     ProviderTimeoutError,
@@ -127,30 +130,77 @@ class CircuitBreakerConfig:
     half_open_max_requests: int = 3
 
 
+def _circuit_key(provider: str) -> str:
+    return f"infrgate:circuit:{provider}"
+
+
 async def get_circuit_state(redis: Redis, provider: str, config: CircuitBreakerConfig) -> CircuitState:
-    key = f"infrgate:circuit:{provider}"
-    data = await redis.hgetall(key)  # type: ignore
-    if not data:
+    """
+    Read the breaker state, moving OPEN -> HALF_OPEN once the cooldown passes.
+
+    The Redis client is created with decode_responses=True, so every field
+    and value here is a str. Fails open (CLOSED) if Redis is unavailable.
+    """
+    key = _circuit_key(provider)
+    try:
+        data = await redis.hgetall(key)  # type: ignore
+        if not data:
+            return CircuitState.CLOSED
+
+        state = data.get("state", "closed")
+        if state == "open":
+            if time.time() - float(data.get("opened_at", 0)) < config.recovery_timeout_s:
+                return CircuitState.OPEN
+            await redis.hset(key, mapping={"state": "half_open", "success_count": "0"})  # type: ignore
+            await redis.delete(f"{key}:probes")
+            _record_transition(provider, "open_to_half_open", 2)
+            return CircuitState.HALF_OPEN
+
+        return CircuitState(state)
+    except RedisError as e:
+        logger.warning("circuit_breaker_degraded", provider=provider, error=str(e))
         return CircuitState.CLOSED
 
-    state_str = data.get(b"state", b"closed").decode()
 
-    if state_str == "open":
-        opened_at_bytes = data.get(b"opened_at", b"0")
-        opened_at = float(opened_at_bytes.decode() if opened_at_bytes else 0)
-        if time.time() - opened_at >= config.recovery_timeout_s:
-            await redis.hset(  # type: ignore
-                key,
-                mapping={
-                    "state": "half_open",
-                    "half_open_at": str(time.time()),
-                    "success_count": "0",
-                },
-            )
-            return CircuitState.HALF_OPEN
-        return CircuitState.OPEN
+def _record_transition(provider: str, transition: str, gauge_value: int) -> None:
+    from infrgate.metrics import CIRCUIT_STATE_CHANGES_TOTAL, PROVIDER_CIRCUIT_STATE
 
-    return CircuitState(state_str)
+    CIRCUIT_STATE_CHANGES_TOTAL.labels(provider=provider, transition=transition).inc()
+    PROVIDER_CIRCUIT_STATE.labels(provider=provider).set(gauge_value)
+
+
+async def acquire_circuit_permit(redis: Redis, provider: str, config: CircuitBreakerConfig) -> bool:
+    """
+    May a request be sent to this provider right now?
+
+    HALF_OPEN admits at most `half_open_max_requests` probes at a time, so a
+    recovering provider is not hit with the full traffic at once.
+    """
+    state = await get_circuit_state(redis, provider, config)
+    if state == CircuitState.OPEN:
+        return False
+    if state == CircuitState.CLOSED:
+        return True
+
+    probes_key = f"{_circuit_key(provider)}:probes"
+    try:
+        in_flight = await redis.incr(probes_key)
+        # TTL stops a crashed or cancelled probe from holding its slot forever.
+        await redis.expire(probes_key, config.recovery_timeout_s)
+        if in_flight > config.half_open_max_requests:
+            await redis.decr(probes_key)
+            return False
+    except RedisError:
+        pass
+    return True
+
+
+def counts_against_provider(error: ProviderError) -> bool:
+    """
+    Only provider-side faults trip the breaker. A 400 caused by one client's
+    bad input must not take the provider away from every other tenant.
+    """
+    return error.retryable or isinstance(error, ProviderAuthError)
 
 
 async def record_circuit_result(
@@ -158,59 +208,50 @@ async def record_circuit_result(
     provider: str,
     success: bool,
     config: CircuitBreakerConfig,
-):
-    key = f"infrgate:circuit:{provider}"
-    state = await get_circuit_state(redis, provider, config)
+) -> None:
+    """
+    Feed one call outcome into the breaker.
 
-    if state == CircuitState.CLOSED:
-        if not success:
-            failure_count = await redis.hincrby(key, "failure_count", 1)  # type: ignore
-            await redis.hset(key, "last_failure", str(time.time()))  # type: ignore
-            if failure_count >= config.failure_threshold:
-                await redis.hset(  # type: ignore
-                    key,
-                    mapping={
-                        "state": "open",
-                        "opened_at": str(time.time()),
-                        "failure_count": "0",
-                    },
-                )
+    CLOSED counts failures in a sliding window (a sorted set scored by time),
+    so five failures spread over an hour do not trip it, but five within
+    `failure_window_s` do.
+    """
+    key = _circuit_key(provider)
+    failures_key = f"{key}:failures"
+    try:
+        state = await get_circuit_state(redis, provider, config)
+
+        if state == CircuitState.CLOSED:
+            if success:
+                return
+            now = time.time()
+            pipe = redis.pipeline(transaction=True)
+            pipe.zremrangebyscore(failures_key, 0, now - config.failure_window_s)
+            pipe.zadd(failures_key, {uuid.uuid4().hex: now})
+            pipe.zcard(failures_key)
+            pipe.expire(failures_key, config.failure_window_s)
+            failures = (await pipe.execute())[2]
+            if failures >= config.failure_threshold:
+                await redis.hset(key, mapping={"state": "open", "opened_at": str(now)})  # type: ignore
+                await redis.delete(failures_key)
                 logger.error("circuit_opened", provider=provider)
-                from infrgate.metrics import CIRCUIT_STATE_CHANGES_TOTAL, PROVIDER_CIRCUIT_STATE
-                CIRCUIT_STATE_CHANGES_TOTAL.labels(provider=provider, transition="closed_to_open").inc()
-                PROVIDER_CIRCUIT_STATE.labels(provider=provider).set(1)
-        else:
-            await redis.hset(key, "failure_count", "0")  # type: ignore
+                _record_transition(provider, "closed_to_open", 1)
 
-    elif state == CircuitState.HALF_OPEN:
-        if success:
-            success_count = await redis.hincrby(key, "success_count", 1)  # type: ignore
-            if success_count >= config.success_threshold:
+        elif state == CircuitState.HALF_OPEN:
+            await redis.decr(f"{key}:probes")
+            if not success:
                 await redis.hset(  # type: ignore
-                    key,
-                    mapping={
-                        "state": "closed",
-                        "failure_count": "0",
-                        "success_count": "0",
-                    },
+                    key, mapping={"state": "open", "opened_at": str(time.time()), "success_count": "0"}
                 )
+                logger.warning("circuit_reopened", provider=provider)
+                _record_transition(provider, "half_open_to_open", 1)
+                return
+            if await redis.hincrby(key, "success_count", 1) >= config.success_threshold:  # type: ignore
+                await redis.delete(key, failures_key, f"{key}:probes")
                 logger.info("circuit_closed", provider=provider)
-                from infrgate.metrics import CIRCUIT_STATE_CHANGES_TOTAL, PROVIDER_CIRCUIT_STATE
-                CIRCUIT_STATE_CHANGES_TOTAL.labels(provider=provider, transition="half_open_to_closed").inc()
-                PROVIDER_CIRCUIT_STATE.labels(provider=provider).set(0)
-        else:
-            await redis.hset(  # type: ignore
-                key,
-                mapping={
-                    "state": "open",
-                    "opened_at": str(time.time()),
-                    "success_count": "0",
-                },
-            )
-            logger.warning("circuit_reopened", provider=provider)
-            from infrgate.metrics import CIRCUIT_STATE_CHANGES_TOTAL, PROVIDER_CIRCUIT_STATE
-            CIRCUIT_STATE_CHANGES_TOTAL.labels(provider=provider, transition="half_open_to_open").inc()
-            PROVIDER_CIRCUIT_STATE.labels(provider=provider).set(1)
+                _record_transition(provider, "half_open_to_closed", 0)
+    except RedisError as e:
+        logger.warning("circuit_breaker_degraded", provider=provider, error=str(e))
 
 
 @dataclass
@@ -219,6 +260,7 @@ class EligibleProvider:
     config: Any  # Actually ProviderConfig, but typed to avoid circular import
     timeout_config: TimeoutConfig
     retry_policy: RetryPolicy
+    upstream_model: str | None = None  # Set when the requested name is an alias
 
 
 @dataclass
@@ -227,6 +269,7 @@ class RoutingDecision:
     requested_model: str
     eligible_providers: list[str]
     selected_provider: str | None = None
+    upstream_model: str | None = None
     fallback_used: bool = False
     reason: str = ""
     scores: dict[str, dict] | None = None
@@ -253,16 +296,17 @@ async def execute_with_failover(
     )
 
     for i, provider in enumerate(providers):
-        circuit_state = await get_circuit_state(redis, provider.adapter.provider_name, cb_config)
-        if circuit_state == CircuitState.OPEN:
+        if not await acquire_circuit_permit(redis, provider.adapter.provider_name, cb_config):
             errors.append(f"{provider.adapter.provider_name}: circuit open")
             continue
 
+        upstream_model = provider.upstream_model or request.model
+        upstream_request = replace(request, model=upstream_model)
         start_time = time.monotonic()
         try:
             response = await execute_with_retry(
                 provider.adapter,
-                request,
+                upstream_request,
                 provider.timeout_config,
                 provider.retry_policy,
             )
@@ -282,6 +326,7 @@ async def execute_with_failover(
             await record_circuit_result(redis, provider.adapter.provider_name, True, cb_config)
 
             decision.selected_provider = provider.adapter.provider_name
+            decision.upstream_model = upstream_model
             decision.fallback_used = i > 0
             if not decision.reason:
                 decision.reason = "fallback" if i > 0 else "primary"
@@ -296,10 +341,12 @@ async def execute_with_failover(
             latency_ms = int((time.monotonic() - start_time) * 1000)
             from infrgate.services.scoring import record_health_signal
             await record_health_signal(redis, provider.adapter.provider_name, latency_ms, True)
-            await record_circuit_result(redis, provider.adapter.provider_name, False, cb_config)
+            await record_circuit_result(
+                redis, provider.adapter.provider_name, not counts_against_provider(e), cb_config
+            )
             errors.append(f"{provider.adapter.provider_name}: {e.message}")
 
-            if not getattr(e, "retryable", False):
+            if not counts_against_provider(e):
                 raise
 
     raise HTTPException(
@@ -333,14 +380,15 @@ async def execute_stream_with_failover(
     )
 
     for i, provider in enumerate(providers):
-        circuit_state = await get_circuit_state(redis, provider.adapter.provider_name, cb_config)
-        if circuit_state == CircuitState.OPEN:
+        if not await acquire_circuit_permit(redis, provider.adapter.provider_name, cb_config):
             errors.append(f"{provider.adapter.provider_name}: circuit open")
             continue
 
+        upstream_model = provider.upstream_model or request.model
+        upstream_request = replace(request, model=upstream_model)
         start_time = time.monotonic()
         try:
-            stream = provider.adapter.stream(request)
+            stream = provider.adapter.stream(upstream_request)
 
             try:
                 first_chunk = await asyncio.wait_for(
@@ -351,18 +399,30 @@ async def execute_stream_with_failover(
                 raise ProviderTimeoutError(provider.adapter.provider_name, provider.timeout_config.total_timeout_s)
 
             latency_ms = int((time.monotonic() - start_time) * 1000)
+            from infrgate.metrics import PROVIDER_REQUESTS_TOTAL, PROVIDER_LATENCY, FAILOVERS_TOTAL
+            PROVIDER_REQUESTS_TOTAL.labels(provider=provider.adapter.provider_name, status="success").inc()
+            PROVIDER_LATENCY.labels(provider=provider.adapter.provider_name).observe(latency_ms / 1000.0)
+            if i > 0:
+                FAILOVERS_TOTAL.labels(
+                    from_provider=providers[0].adapter.provider_name,
+                    to_provider=provider.adapter.provider_name,
+                ).inc()
             from infrgate.services.scoring import record_health_signal, log_routing_decision
             await record_health_signal(redis, provider.adapter.provider_name, latency_ms, False)
             await record_circuit_result(redis, provider.adapter.provider_name, True, cb_config)
 
             decision.selected_provider = provider.adapter.provider_name
+            decision.upstream_model = upstream_model
             decision.fallback_used = i > 0
             if not decision.reason:
                 decision.reason = "fallback" if i > 0 else "primary"
                 
             await log_routing_decision(redis, decision)
 
-            async def stream_generator() -> AsyncGenerator[StreamChunk, None]:
+            # Bind this iteration's values; the generator runs after the loop ends.
+            async def stream_generator(
+                stream=stream, first_chunk=first_chunk, provider=provider
+            ) -> AsyncGenerator[StreamChunk, None]:
                 try:
                     yield first_chunk
                     while True:
@@ -376,6 +436,11 @@ async def execute_stream_with_failover(
                             break
                         except asyncio.TimeoutError:
                             raise ProviderTimeoutError(provider.adapter.provider_name, provider.timeout_config.stream_read_timeout_s)
+                except ProviderError as e:
+                    # Too late to fail over (bytes already sent), but the breaker must know.
+                    if counts_against_provider(e):
+                        await record_circuit_result(redis, provider.adapter.provider_name, False, cb_config)
+                    raise
                 finally:
                     if hasattr(stream, 'aclose'):
                         await stream.aclose()
@@ -388,10 +453,12 @@ async def execute_stream_with_failover(
             latency_ms = int((time.monotonic() - start_time) * 1000)
             from infrgate.services.scoring import record_health_signal
             await record_health_signal(redis, provider.adapter.provider_name, latency_ms, True)
-            await record_circuit_result(redis, provider.adapter.provider_name, False, cb_config)
+            await record_circuit_result(
+                redis, provider.adapter.provider_name, not counts_against_provider(e), cb_config
+            )
             errors.append(f"{provider.adapter.provider_name}: {e.message}")
 
-            if not getattr(e, "retryable", False):
+            if not counts_against_provider(e):
                 raise
         except StopAsyncIteration:
             import structlog

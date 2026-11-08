@@ -9,9 +9,13 @@ import time
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 
+import structlog
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from infrgate.services.reliability import EligibleProvider, RoutingDecision
+
+logger = structlog.get_logger()
 
 
 @dataclass
@@ -35,7 +39,7 @@ def ewma_update(current: float, new_sample: float, alpha: float = 0.3) -> float:
     return alpha * new_sample + (1 - alpha) * current
 
 
-async def record_health_signal(
+async def _record_health_signal(
     redis: Redis,
     provider_name: str,
     latency_ms: int,
@@ -46,12 +50,12 @@ async def record_health_signal(
 
     current = await redis.hgetall(key)  # type: ignore
     ewma_latency = ewma_update(
-        float(current.get(b"ewma_latency_ms", latency_ms)),
+        float(current.get("ewma_latency_ms", latency_ms)),
         latency_ms,
         alpha,
     )
     ewma_error = ewma_update(
-        float(current.get(b"ewma_error_rate", 0.0)),
+        float(current.get("ewma_error_rate", 0.0)),
         1.0 if is_error else 0.0,
         alpha,
     )
@@ -60,17 +64,34 @@ async def record_health_signal(
         "ewma_latency_ms": str(ewma_latency),
         "ewma_error_rate": str(ewma_error),
         "last_updated": str(time.time()),
-        "sample_count": str(int(current.get(b"sample_count", 0)) + 1),
+        "sample_count": str(int(current.get("sample_count", 0)) + 1),
     })
     await redis.expire(key, 300)  # type: ignore
 
 
+async def record_health_signal(
+    redis: Redis, provider_name: str, latency_ms: int, is_error: bool, alpha: float = 0.3
+):
+    try:
+        await _record_health_signal(redis, provider_name, latency_ms, is_error, alpha)
+    except RedisError as e:
+        logger.warning("health_signal_dropped", provider=provider_name, error=str(e))
+
+
 async def get_health_signals(redis: Redis, provider_name: str) -> HealthSignals:
+    try:
+        return await _get_health_signals(redis, provider_name)
+    except RedisError as e:
+        logger.warning("health_signals_unavailable", provider=provider_name, error=str(e))
+        return HealthSignals(availability=1.0, ewma_error_rate=0.0, ewma_latency_ms=1000.0)
+
+
+async def _get_health_signals(redis: Redis, provider_name: str) -> HealthSignals:
     circuit_key = f"infrgate:circuit:{provider_name}"
     health_key = f"infrgate:health:{provider_name}"
 
     circuit_data = await redis.hgetall(circuit_key)  # type: ignore
-    state_str = circuit_data.get(b"state", b"closed").decode() if circuit_data else "closed"
+    state_str = circuit_data.get("state", "closed") if circuit_data else "closed"
     
     availability = 1.0
     if state_str == "open":
@@ -80,8 +101,8 @@ async def get_health_signals(redis: Redis, provider_name: str) -> HealthSignals:
 
     health_data = await redis.hgetall(health_key)  # type: ignore
     if health_data:
-        ewma_latency = float(health_data.get(b"ewma_latency_ms", 1000.0))
-        ewma_error = float(health_data.get(b"ewma_error_rate", 0.0))
+        ewma_latency = float(health_data.get("ewma_latency_ms", 1000.0))
+        ewma_error = float(health_data.get("ewma_error_rate", 0.0))
     else:
         ewma_latency = 1000.0
         ewma_error = 0.0
@@ -109,7 +130,10 @@ def calculate_score(
     latency_score = max(0.0, 1.0 - (health.ewma_latency_ms / 5000.0))
 
     # Cost: Use cost per 1K for the requested model, fallback to a sensible default
-    cost_config = provider.config.cost_per_1k_tokens.get(model, {}) if provider.config else {}
+    cost_config = (
+        provider.config.cost_per_1k_tokens.get(provider.upstream_model or model, {})
+        if provider.config else {}
+    )
     prompt_cost = cost_config.get("prompt", 1.0)
     cost_score = max(0.0, 1.0 - (prompt_cost / 10.0))
 
@@ -137,7 +161,10 @@ async def score_providers(
         health = await get_health_signals(redis, provider.adapter.provider_name)
         score = calculate_score(provider, model, health, weights)
         
-        cost_config = provider.config.cost_per_1k_tokens.get(model, {}) if provider.config else {}
+        cost_config = (
+            provider.config.cost_per_1k_tokens.get(provider.upstream_model or model, {})
+            if provider.config else {}
+        )
         prompt_cost = cost_config.get("prompt", 1.0)
         
         scores[provider.adapter.provider_name] = {
@@ -166,5 +193,8 @@ async def log_routing_decision(redis: Redis, decision: RoutingDecision):
     decision_json = json.dumps(decision_dict)
     
     key = "infrgate:routing_decisions"
-    await redis.lpush(key, decision_json)  # type: ignore
-    await redis.ltrim(key, 0, 999)  # type: ignore
+    try:
+        await redis.lpush(key, decision_json)  # type: ignore
+        await redis.ltrim(key, 0, 999)  # type: ignore
+    except RedisError as e:
+        logger.warning("routing_decision_dropped", error=str(e))

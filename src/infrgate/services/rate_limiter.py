@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import structlog
 from redis.asyncio import Redis
@@ -122,42 +122,37 @@ async def check_tpm_limit(
     now = time.time()
     window_start = now - window_seconds
 
+    member = f"{uuid.uuid4()}:{estimated_tokens}"
     try:
+        # Reserve first, inside one MULTI, so concurrent requests see each
+        # other; reading then writing separately would let them all pass.
         pipe = redis.pipeline(transaction=True)
         pipe.zremrangebyscore(key, 0, window_start)
-        pipe.zrangebyscore(key, window_start, "+inf", withscores=True)
-        results = await pipe.execute()
+        pipe.zadd(key, {member: now})
+        pipe.zrange(key, 0, -1)
+        pipe.expire(key, window_seconds + 10)
+        entries = (await pipe.execute())[2]
 
-        entries = results[1]
-        current_tokens = 0
-        for member, _ in entries:
-            parts = str(member).split(":", 1)
-            if len(parts) == 2:
-                try:
-                    current_tokens += int(parts[1])
-                except ValueError:
-                    pass
+        total_tokens = sum(int(str(entry).rsplit(":", 1)[1]) for entry in entries)
 
-        if current_tokens + estimated_tokens > limit:
+        if total_tokens > limit:
+            await redis.zrem(key, member)
+
             from infrgate.metrics import RATE_LIMIT_REJECTIONS_TOTAL
             RATE_LIMIT_REJECTIONS_TOTAL.labels(tenant=tenant_id).inc()
-            
+
             return RateLimitResult(
                 allowed=False,
                 limit=limit,
-                remaining=max(0, limit - current_tokens),
+                remaining=max(0, limit - (total_tokens - estimated_tokens)),
                 reset_at=int(now + window_seconds),
                 retry_after=await _calc_retry_after(redis, key, window_start, window_seconds),
             )
 
-        member = f"{uuid.uuid4()}:{estimated_tokens}"
-        await redis.zadd(key, {member: now})
-        await redis.expire(key, window_seconds + 10)
-
         return RateLimitResult(
             allowed=True,
             limit=limit,
-            remaining=max(0, limit - current_tokens - estimated_tokens),
+            remaining=limit - total_tokens,
             reset_at=int(now + window_seconds),
         )
 

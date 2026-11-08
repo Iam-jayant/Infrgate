@@ -67,6 +67,30 @@ class RateLimitExceeded(InfrGateError):
         super().__init__(f"Rate limit exceeded. Retry after {retry_after} seconds.")
 
 
+# ── Idempotency errors ────────────────────────────────────────────────────
+
+
+class IdempotencyInProgress(InfrGateError):
+    """Another request with the same Idempotency-Key is still running."""
+
+    status_code = 409
+    error_type = "idempotency_in_progress"
+    retry_after = 2
+
+    def __init__(self, key: str):
+        super().__init__(f"A request with Idempotency-Key '{key}' is currently processing.")
+
+
+class IdempotencyKeyReuse(InfrGateError):
+    """The Idempotency-Key was already used for a different request."""
+
+    status_code = 422
+    error_type = "idempotency_key_reuse"
+
+    def __init__(self, key: str):
+        super().__init__(f"Idempotency-Key '{key}' was already used with a different request body.")
+
+
 # ── Provider errors ───────────────────────────────────────────────────────
 
 
