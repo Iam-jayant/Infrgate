@@ -10,7 +10,8 @@
     <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
     
     <!-- Markdown and Math rendering -->
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
@@ -585,7 +586,7 @@
                 </div>
                 <div class="settings-bar">
                     <input type="password" id="apiKey" class="input-light" placeholder="Tenant API Key"
-                        style="width: 220px;" value="365c7a7b.ZZVujqiq-gWiHWJWAcqxz8x8QrwiRi4rWOFr5DMVr1I">
+                        style="width: 220px;">
                     <select id="modelSelect" class="input-light">
                         <option value="gpt-4o-mini">gpt-4o-mini</option>
                         <option value="gemini-2.5-flash">gemini-2.5-flash</option>
@@ -601,7 +602,7 @@
             <!-- Chat Area -->
             <div class="chat-area" id="chatArea">
                 <div class="message assistant">
-                    <div class="bubble">Welcome to the InfrGate AI Gateway Demo! The Demo Tenant API Key has been pre-filled for you. Just send a message to see the gateway route your request, enforce rate limits, and stream the response back.</div>
+                    <div class="bubble">Welcome to the InfrGate AI Gateway Demo! Paste a tenant API key above, then send a message to see the gateway route your request, enforce limits and stream the response back.</div>
                 </div>
             </div>
 
@@ -627,7 +628,7 @@
                     stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
                 </svg>
-                Gateway Execution Trace
+                Request Lifecycle
             </div>
             <div class="trace-body" id="traceBody">
                 <div class="step-desc" style="text-align: center; margin-top: 50px; opacity: 0.7;">
@@ -658,12 +659,11 @@
                 <h3 class="serif" style="margin-top: 32px;">Core Design Principles</h3>
                 <p>This project was built adhering to strict distributed systems principles:</p>
                 <ul>
-                    <li><strong>Atomicity:</strong> Background ledger updates ensure that token accounting is never
-                        lost, even if the primary request thread dies mid-stream.</li>
+                    <li><strong>Atomicity:</strong> The ledger row and the tenant's spend are updated in one
+                        transaction, including when a client disconnects mid-stream.</li>
                     <li><strong>Reliability:</strong> Robust failover logic catches HTTP timeouts and provider rate
                         limits gracefully.</li>
-                    <li><strong>Observability:</strong> Real-time traces make debugging API issues transparent and
-                        deterministic.</li>
+                    <li><strong>Observability:</strong> Structured logs, request IDs and Prometheus metrics.</li>
                     <li><strong>Horizontal Scalability:</strong> Redis and PostgreSQL architecture ensures InfrGate can
                         be scaled across multiple containers without locking contention.</li>
                 </ul>
@@ -674,16 +674,16 @@
                 <p>When you send a message via the UI, the request undergoes a rigorous, optimized lifecycle:</p>
                 <ul>
                     <li><strong>Authentication:</strong> Validates the Tenant API key against PostgreSQL.</li>
-                    <li><strong>Rate Limiting:</strong> Enforces RPM and TPM limits using a fast Redis token bucket
-                        algorithm.</li>
+                    <li><strong>Rate Limiting:</strong> Enforces RPM and TPM limits with a Redis sliding-window
+                        log.</li>
                     <li><strong>Idempotency Cache:</strong> Checks if the exact request was already processed to prevent
                         duplicate billing.</li>
                     <li><strong>Provider Routing:</strong> Dynamically selects the appropriate model adapter (e.g.,
                         translating OpenAI schema to Hugging Face or Gemini native schemas).</li>
                     <li><strong>Response Streaming:</strong> Streams Server-Sent Events (SSE) back to the client in
                         real-time.</li>
-                    <li><strong>Usage Accounting:</strong> Persists the final token counts to a secure Ledger using a
-                        highly concurrent <code>SKIP LOCKED</code> background worker, ensuring atomicity.</li>
+                    <li><strong>Usage Accounting:</strong> Settles token counts and cost in the PostgreSQL ledger; a
+                        <code>SKIP LOCKED</code> worker delivers spend alerts.</li>
                 </ul>
             </div>
         </div>
@@ -699,11 +699,11 @@
 
         const STEPS = [
             { id: 'auth', title: 'Authentication', desc: 'Verify API key and resolve Tenant ID from PostgreSQL.' },
-            { id: 'ratelimit', title: 'Rate Limiting', desc: 'Check Redis Token Bucket and concurrency limits.' },
-            { id: 'idempotency', title: 'Idempotency Cache', desc: 'Check if this exact request was already processed.' },
+            { id: 'ratelimit', title: 'Rate Limiting', desc: 'Sliding-window requests and tokens per minute in Redis.' },
+            { id: 'idempotency', title: 'Idempotency Cache', desc: 'Claim the Idempotency-Key, or replay a stored response.' },
             { id: 'routing', title: 'Provider Routing', desc: 'Select model adapter and establish outbound connection.' },
             { id: 'streaming', title: 'Response Streaming', desc: 'Stream Server-Sent Events from upstream provider.' },
-            { id: 'accounting', title: 'Usage Accounting', desc: 'Persist final token counts to Ledger via SKIP LOCKED worker.' }
+            { id: 'accounting', title: 'Usage Accounting', desc: 'Settle the ledger row and tenant spend in one transaction.' }
         ];
 
         function resetTrace() {
@@ -743,12 +743,12 @@
                 el.classList.add('completed');
                 icon.className = 'step-icon error';
                 icon.innerHTML = '✗';
-                if (message) desc.innerHTML = `<span style="color: var(--error)">${message}</span>`;
+                if (message) desc.innerHTML = `<span style="color: var(--error)">${escapeHtml(message)}</span>`;
             } else if (status === 'warning') {
                 el.classList.add('completed');
                 icon.className = 'step-icon warning';
                 icon.innerHTML = '!';
-                if (message) desc.innerHTML = `<span style="color: var(--warning)">${message}</span>`;
+                if (message) desc.innerHTML = `<span style="color: var(--warning)">${escapeHtml(message)}</span>`;
             }
 
             // Scroll trace panel
@@ -756,7 +756,20 @@
             tracePanel.scrollTop = tracePanel.scrollHeight;
         }
 
-        const delay = ms => new Promise(res => setTimeout(res, ms));
+        function escapeHtml(value) {
+            const div = document.createElement('div');
+            div.textContent = String(value);
+            return div.innerHTML;
+        }
+
+        // Model output is untrusted: render it only after sanitizing, else as plain text.
+        function renderMarkdown(element, markdown) {
+            if (window.marked && window.DOMPurify) {
+                element.innerHTML = DOMPurify.sanitize(marked.parse(markdown));
+            } else {
+                element.textContent = markdown;
+            }
+        }
 
         function appendMessage(role, content) {
             const wrapper = document.createElement('div');
@@ -764,7 +777,7 @@
 
             const bubble = document.createElement('div');
             bubble.className = 'bubble';
-            bubble.innerHTML = content || '';
+            bubble.textContent = content || '';
 
             wrapper.appendChild(bubble);
             chatArea.appendChild(wrapper);
@@ -791,12 +804,12 @@
             appendMessage('user', text);
             resetTrace();
 
-            const { wrapper: astWrapper, bubble: astBubble } = appendMessage('assistant', '<div class="typing"><span></span><span></span></div>');
+            const { wrapper: astWrapper, bubble: astBubble } = appendMessage('assistant', '');
+            astBubble.innerHTML = '<div class="typing"><span></span><span></span></div>';
 
             try {
                 // Phase 1: Pre-flight
                 updateTraceStep('auth', 'active');
-                await delay(300);
 
                 const response = await fetch('/v1/chat/completions', {
                     method: 'POST',
@@ -823,22 +836,19 @@
                         updateTraceStep('ratelimit', 'success');
                         updateTraceStep('routing', 'error', err.error?.message || 'Gateway error');
                     }
-                    astBubble.innerHTML = `<span class="error-text">HTTP ${response.status}: ${JSON.stringify(err)}</span>`;
+                    astBubble.innerHTML = `<span class="error-text">HTTP ${response.status}: ${escapeHtml(JSON.stringify(err))}</span>`;
                     return;
                 }
 
                 updateTraceStep('auth', 'success');
                 updateTraceStep('ratelimit', 'active');
-                await delay(150);
                 updateTraceStep('ratelimit', 'success');
 
                 updateTraceStep('idempotency', 'active');
-                await delay(150);
                 updateTraceStep('idempotency', 'success');
 
                 // Phase 2: Routing
                 updateTraceStep('routing', 'active');
-                await delay(400);
                 updateTraceStep('routing', 'success');
 
                 // Phase 3: Streaming
@@ -868,7 +878,7 @@
                                 const data = JSON.parse(dataStr);
                                 if (data.error) {
                                     errorOccurred = true;
-                                    astBubble.innerHTML += `<br><br><span class="error-text">Gateway Error: ${data.error.message} (${data.error.type})</span>`;
+                                    astBubble.innerHTML += `<br><br><span class="error-text">Gateway Error: ${escapeHtml(data.error.message)} (${escapeHtml(data.error.type)})</span>`;
                                     updateTraceStep('streaming', 'error', 'Upstream provider failed or timed out.');
                                     break;
                                 }
@@ -880,7 +890,7 @@
                                 fullText += delta;
                                 
                                 // Render Markdown to HTML
-                                astBubble.innerHTML = marked.parse(fullText);
+                                renderMarkdown(astBubble, fullText);
                                 
                                 // Render LaTeX Math Equations
                                 if (window.renderMathInElement) {
@@ -908,15 +918,14 @@
                     updateTraceStep('streaming', 'success');
 
                     updateTraceStep('accounting', 'active');
-                    await delay(300);
                     updateTraceStep('accounting', 'success');
 
                     if (finalUsage) {
                         const telemetry = document.createElement('div');
                         telemetry.className = 'telemetry visible';
                         telemetry.innerHTML = `
-                            <span>⚡ ${finalModel || model}</span>
-                            <span>📊 ${finalUsage.total_tokens || 0} tokens</span>
+                            <span>⚡ ${escapeHtml(finalModel || model)}</span>
+                            <span>📊 ${escapeHtml(finalUsage.total_tokens || 0)} tokens</span>
                         `;
                         astWrapper.appendChild(telemetry);
                         chatArea.scrollTop = chatArea.scrollHeight;
@@ -924,7 +933,7 @@
                 }
 
             } catch (err) {
-                astBubble.innerHTML = `<span class="error-text">Network Error: ${err.message}</span>`;
+                astBubble.innerHTML = `<span class="error-text">Network Error: ${escapeHtml(err.message)}</span>`;
                 updateTraceStep('routing', 'error', 'Failed to connect to gateway.');
             } finally {
                 promptInput.disabled = false;

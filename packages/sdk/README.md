@@ -1,8 +1,8 @@
-# @infrgate/control-plane
+# inference-by-infrgate
 
 > **Zero-dependency TypeScript SDK for InfrGate control plane primitives**
 
-[![npm version](https://img.shields.io/npm/v/@infrgate/control-plane.svg)](https://www.npmjs.com/package/@infrgate/control-plane)
+[![npm version](https://img.shields.io/npm/v/inference-by-infrgate.svg)](https://www.npmjs.com/package/inference-by-infrgate)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.3-blue)](https://www.typescriptlang.org/)
 
@@ -21,7 +21,7 @@ Build production-grade LLM gateways with **idempotency**, **rate limiting**, **c
 
 ### Why This SDK?
 
-| Feature | @infrgate/control-plane | Alternatives |
+| Feature | inference-by-infrgate | Alternatives |
 |---------|------------------------|--------------|
 | **Zero Dependencies** | ✅ | ❌ (most require Redis, databases) |
 | **Tree-Shakeable** | ✅ ESM + CJS | ⚠️ (mixed support) |
@@ -34,7 +34,7 @@ Build production-grade LLM gateways with **idempotency**, **rate limiting**, **c
 ## 📦 Installation
 
 ```bash
-npm install @infrgate/control-plane
+npm install inference-by-infrgate
 ```
 
 **Requirements:**
@@ -48,7 +48,7 @@ npm install @infrgate/control-plane
 ### OpenAI-Compatible Client (Recommended)
 
 ```typescript
-import { InfrGateClient } from '@infrgate/control-plane';
+import { InfrGateClient } from 'inference-by-infrgate';
 
 const client = new InfrGateClient({
   baseUrl: 'https://gateway.infrgate.dev',
@@ -70,7 +70,7 @@ console.log(response.choices[0].message.content);
 ### Standalone Control Plane
 
 ```typescript
-import { InfrGateControlPlane } from '@infrgate/control-plane';
+import { InfrGateControlPlane } from 'inference-by-infrgate';
 
 const cp = new InfrGateControlPlane({
   rateLimit: { capacity: 100, refillRate: 10 },
@@ -155,7 +155,7 @@ for (const provider of ranked) {
 Exactly-once execution semantics using SHA-256 fingerprinting.
 
 ```typescript
-import { IdempotencyGuard } from '@infrgate/control-plane';
+import { IdempotencyGuard } from 'inference-by-infrgate';
 
 const guard = new IdempotencyGuard({ ttlSeconds: 3600 });
 
@@ -185,7 +185,7 @@ await guard.set(key, response, 200);
 Per-key rate limiting with linear token refill.
 
 ```typescript
-import { TokenBucketRateLimiter } from '@infrgate/control-plane';
+import { TokenBucketRateLimiter } from 'inference-by-infrgate';
 
 const limiter = new TokenBucketRateLimiter({
   capacity: 60,    // 60 requests
@@ -216,7 +216,7 @@ if (!result.allowed) {
 Fault tolerance with state machine and EWMA health tracking.
 
 ```typescript
-import { ProviderCircuitBreaker, CircuitOpenError } from '@infrgate/control-plane';
+import { ProviderCircuitBreaker, CircuitOpenError } from 'inference-by-infrgate';
 
 const breaker = new ProviderCircuitBreaker('openai', {
   failureThreshold: 5,
@@ -251,7 +251,7 @@ try {
 EWMA-based health scoring for multi-provider routing.
 
 ```typescript
-import { AdapterScorer } from '@infrgate/control-plane';
+import { AdapterScorer } from 'inference-by-infrgate';
 
 const scorer = new AdapterScorer(0.3); // alpha = 0.3
 
@@ -283,7 +283,7 @@ const customScore = scorer.calculateScore('openai', {
 7-step gateway execution trace with timing and metadata.
 
 ```typescript
-import { ExecutionTraceBuilder, TraceStep } from '@infrgate/control-plane';
+import { ExecutionTraceBuilder, TraceStep } from 'inference-by-infrgate';
 
 const trace = new ExecutionTraceBuilder('req_abc123');
 
@@ -325,7 +325,7 @@ console.log(summary);
 
 ```typescript
 // app/api/chat/route.ts
-import { TokenBucketRateLimiter } from '@infrgate/control-plane';
+import { TokenBucketRateLimiter } from 'inference-by-infrgate';
 
 const limiter = new TokenBucketRateLimiter({
   capacity: 60,
@@ -354,7 +354,7 @@ export async function POST(req: Request) {
 ### Multi-Provider Fallback with Circuit Breakers
 
 ```typescript
-import { InfrGateControlPlane } from '@infrgate/control-plane';
+import { InfrGateControlPlane } from 'inference-by-infrgate';
 
 const cp = new InfrGateControlPlane();
 
@@ -390,7 +390,7 @@ async function callWithFallback(prompt: string) {
 ### Idempotent Webhooks
 
 ```typescript
-import { IdempotencyGuard } from '@infrgate/control-plane';
+import { IdempotencyGuard } from 'inference-by-infrgate';
 
 const guard = new IdempotencyGuard({ ttlSeconds: 86400 }); // 24 hours
 
@@ -448,7 +448,7 @@ For best results, enable strict mode in `tsconfig.json`:
 Thrown when circuit breaker is in OPEN state:
 
 ```typescript
-import { CircuitOpenError } from '@infrgate/control-plane';
+import { CircuitOpenError } from 'inference-by-infrgate';
 
 try {
   await breaker.execute(handler);
@@ -465,7 +465,7 @@ try {
 Thrown if Web Crypto API is unavailable (Node.js <16):
 
 ```typescript
-import { sha256 } from '@infrgate/control-plane/utils/crypto';
+import { sha256 } from 'inference-by-infrgate/utils/crypto';
 
 try {
   await sha256('hello');
@@ -544,7 +544,7 @@ MIT License - see [LICENSE](./LICENSE) for details.
 
 - **Documentation**: https://docs.infrgate.dev
 - **GitHub**: https://github.com/infrgate/infrgate
-- **npm**: https://www.npmjs.com/package/@infrgate/control-plane
+- **npm**: https://www.npmjs.com/package/inference-by-infrgate
 - **Discord**: https://discord.gg/infrgate
 
 ---

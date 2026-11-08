@@ -5,7 +5,7 @@
  * Automatically routes to the healthiest provider (OpenRouter → Groq → Gemini → HuggingFace).
  */
 
-import { InfrGateControlPlane } from '@infrgate/control-plane';
+import { InfrGateControlPlane } from 'inference-by-infrgate';
 
 // Initialize control plane with circuit breakers
 const cp = new InfrGateControlPlane({

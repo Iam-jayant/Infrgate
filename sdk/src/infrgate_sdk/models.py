@@ -97,6 +97,7 @@ class TenantConfig(BaseModel):
     allowed_models: list[str] | None = None
     rpm_limit: int | None = None
     tpm_limit: int | None = None
+    webhook_url: str | None = None
 
 
 class Tenant(BaseModel):
@@ -107,7 +108,7 @@ class Tenant(BaseModel):
     plan: str
     status: str
     spend_cap_cents: int | None = None
-    current_spend_cents: int = 0
+    current_spend_cents: float = 0
     config: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
@@ -151,7 +152,7 @@ class UsageRecord(BaseModel):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
-    cost_cents: int
+    cost_cents: float
     status: str
     latency_ms: int | None = None
     created_at: datetime
@@ -162,7 +163,7 @@ class UsageSummaryByModel(BaseModel):
 
     requests: int
     total_tokens: int
-    cost_cents: int
+    cost_cents: float
 
 
 class UsageSummary(BaseModel):
@@ -175,7 +176,7 @@ class UsageSummary(BaseModel):
     total_prompt_tokens: int
     total_completion_tokens: int
     total_tokens: int
-    total_cost_cents: int
+    total_cost_cents: float
     by_model: dict[str, UsageSummaryByModel] = Field(default_factory=dict)
 
 

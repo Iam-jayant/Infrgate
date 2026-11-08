@@ -1,5 +1,5 @@
 {
-  "name": "@infrgate/control-plane",
+  "name": "inference-by-infrgate",
   "version": "0.2.0",
   "type": "module",
   "description": "Zero-dependency TypeScript SDK for InfrGate control plane primitives: idempotency, rate limiting, circuit breaking, and intelligent routing",
@@ -47,7 +47,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/infrgate/infrgate.git",
+    "url": "git+https://github.com/infrgate/infrgate.git",
     "directory": "packages/sdk"
   },
   "publishConfig": {

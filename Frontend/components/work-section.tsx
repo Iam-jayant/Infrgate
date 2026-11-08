@@ -11,7 +11,7 @@ const experiments = [
   {
     title: "Global Rate Limiting",
     medium: "Architecture",
-    description: "Distributed token bucket across all edge nodes using Upstash Redis.",
+    description: "Sliding-window request and token limits shared across instances through Redis.",
     span: "col-span-2 row-span-2",
   },
   {
@@ -29,13 +29,13 @@ const experiments = [
   {
     title: "Idempotency",
     medium: "Reliability",
-    description: "Cache identical requests within 24h to prevent duplicate charges.",
+    description: "Idempotency keys replay completed responses instead of calling the provider again.",
     span: "col-span-1 row-span-1",
   },
   {
     title: "Usage Ledger",
     medium: "Billing",
-    description: "Background workers aggregate token consumption by tenant.",
+    description: "A per-tenant ledger records tokens and cost; a worker delivers spend alerts.",
     span: "col-span-2 row-span-1",
   },
   {
