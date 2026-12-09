@@ -155,6 +155,16 @@ def _rates_for(provider_configs, provider_name: str | None) -> dict:
     return config.cost_per_1k_tokens if config else {}
 
 
+def _routing_headers(decision) -> dict[str, str]:
+    """Tell the caller which provider and upstream model actually answered."""
+    headers = {}
+    if decision.selected_provider:
+        headers["X-InfrGate-Provider"] = decision.selected_provider
+    if decision.upstream_model:
+        headers["X-InfrGate-Model"] = decision.upstream_model
+    return headers
+
+
 def _sse_headers(request: Request) -> dict[str, str]:
     return {
         "Cache-Control": "no-cache",
@@ -325,7 +335,7 @@ async def chat_completions(
         )
         return JSONResponse(
             content=completion,
-            headers={"X-Request-ID": request_id, **rate_limit_headers(request)},
+            headers={"X-Request-ID": request_id, **rate_limit_headers(request), **_routing_headers(decision)},
         )
 
     except asyncio.CancelledError:
@@ -440,5 +450,8 @@ def _stream_completion(
         await stream.aclose()
 
     return _SettlingStreamingResponse(
-        body, on_close=on_close, media_type="text/event-stream", headers=_sse_headers(request)
+        body,
+        on_close=on_close,
+        media_type="text/event-stream",
+        headers={**_sse_headers(request), **_routing_headers(decision)},
     )

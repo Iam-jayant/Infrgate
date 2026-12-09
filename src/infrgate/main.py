@@ -121,6 +121,11 @@ def create_app() -> FastAPI:
         allow_credentials=False,  # Auth is a Bearer header, never a cookie
         allow_methods=["*"],
         allow_headers=["*"],
+        # Without this, browser clients cannot read these response headers.
+        expose_headers=[
+            "X-Request-ID", "X-InfrGate-Provider", "X-InfrGate-Model", "Idempotency-Replayed",
+            "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset",
+        ],
     )
     app.add_middleware(RequestIDMiddleware)
     app.add_middleware(MetricsMiddleware)
@@ -150,9 +155,10 @@ def create_app() -> FastAPI:
     if os.path.exists(static_dir):
         app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
-        @app.get("/")
+        @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
         async def serve_ui():
-            return FileResponse(os.path.join(static_dir, "index.html"))
+            # no-cache means "revalidate", so a deploy shows up on the next visit.
+            return FileResponse(os.path.join(static_dir, "index.html"), headers={"Cache-Control": "no-cache"})
     else:
         @app.get("/")
         async def root():

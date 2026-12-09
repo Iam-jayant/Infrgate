@@ -342,3 +342,14 @@ def test_out_of_credit_is_a_provider_fault(adapter_module, adapter_class):
 
     assert counts_against_provider(raised.value)
 
+
+async def test_response_names_the_provider_that_answered(client, setup_tenant):
+    _, api_key = setup_tenant
+
+    plain = await client.post("/v1/chat/completions", json=BODY, headers=_headers(api_key))
+    streamed = await client.post("/v1/chat/completions", json={**BODY, "stream": True}, headers=_headers(api_key))
+
+    for response in (plain, streamed):
+        assert response.headers["x-infrgate-provider"] == "gemini"
+        assert response.headers["x-infrgate-model"] == "gemini-2.0-flash"
+
