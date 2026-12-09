@@ -447,9 +447,56 @@
         }
 
         .trace-step.completed .step-icon.success {
-            background: var(--text-main);
-            border-color: var(--text-main);
-            color: white;
+            background: var(--primary);
+            border-color: var(--primary);
+            color: var(--bg-color);
+            font-weight: 600;
+        }
+
+        .trace-step.skipped {
+            opacity: 0.55;
+        }
+
+        .trace-step.skipped .step-icon {
+            border-style: dashed;
+            color: var(--text-muted);
+        }
+
+        .step-desc strong {
+            color: var(--text-main);
+            font-weight: 500;
+        }
+
+        .replay-btn {
+            align-self: flex-start;
+            margin-top: 10px;
+            background: none;
+            border: 1px solid var(--border-color);
+            color: var(--text-muted);
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 0.75rem;
+            padding: 6px 10px;
+            cursor: pointer;
+            transition: color 0.2s ease, border-color 0.2s ease;
+        }
+
+        .replay-btn:hover {
+            color: var(--primary);
+            border-color: var(--primary);
+        }
+
+        .replay-btn:focus-visible,
+        .send-btn:focus-visible {
+            outline: 2px solid var(--primary);
+            outline-offset: 2px;
+        }
+
+        .same-key {
+            display: block;
+            margin-top: 4px;
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 0.7rem;
+            color: var(--text-muted);
         }
 
         .trace-step.completed .step-icon.error {
@@ -534,9 +581,51 @@
             gap: 40px;
         }
 
+        @media (max-width: 900px) {
+            .main-content {
+                flex-direction: column;
+                height: auto;
+                margin-top: 20px;
+                margin-bottom: 20px;
+            }
+
+            .container {
+                min-height: 70vh;
+            }
+
+            .header {
+                flex-direction: column;
+                align-items: stretch;
+                gap: 16px;
+            }
+
+            .settings-bar {
+                flex-wrap: wrap;
+            }
+
+            .input-area {
+                padding: 16px;
+            }
+
+            .main-input {
+                min-width: 0;
+            }
+
+            .settings-bar .input-light {
+                flex: 1 1 100%;
+                width: 100% !important;
+            }
+        }
+
         @media (max-width: 768px) {
             .about-grid {
                 grid-template-columns: 1fr;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .spinner, .typing span {
+                animation: none;
             }
         }
 
@@ -698,63 +787,15 @@
         const traceBody = document.getElementById('traceBody');
 
         const STEPS = [
-            { id: 'auth', title: 'Authentication', desc: 'Verify API key and resolve Tenant ID from PostgreSQL.' },
-            { id: 'ratelimit', title: 'Rate Limiting', desc: 'Sliding-window requests and tokens per minute in Redis.' },
-            { id: 'idempotency', title: 'Idempotency Cache', desc: 'Claim the Idempotency-Key, or replay a stored response.' },
-            { id: 'routing', title: 'Provider Routing', desc: 'Select model adapter and establish outbound connection.' },
-            { id: 'streaming', title: 'Response Streaming', desc: 'Stream Server-Sent Events from upstream provider.' },
-            { id: 'accounting', title: 'Usage Accounting', desc: 'Settle the ledger row and tenant spend in one transaction.' }
+            { id: 'auth', title: 'Authentication', idle: 'Verify the tenant key against PostgreSQL.' },
+            { id: 'ratelimit', title: 'Rate Limiting', idle: 'Count requests per minute in Redis.' },
+            { id: 'idempotency', title: 'Idempotency', idle: 'Claim the Idempotency-Key, or replay a stored answer.' },
+            { id: 'routing', title: 'Policy and Routing', idle: 'Check model access and budget, then pick a provider.' },
+            { id: 'streaming', title: 'Response Streaming', idle: 'Relay server-sent events from the provider.' },
+            { id: 'accounting', title: 'Usage Accounting', idle: 'Record tokens and cost in the ledger.' }
         ];
 
-        function resetTrace() {
-            traceBody.innerHTML = '';
-            STEPS.forEach((step, idx) => {
-                const el = document.createElement('div');
-                el.className = 'trace-step';
-                el.id = `trace-${step.id}`;
-                el.innerHTML = `
-                    <div class="step-icon" id="icon-${step.id}">${idx + 1}</div>
-                    <div class="step-content">
-                        <div class="step-title">${step.title}</div>
-                        <div class="step-desc" id="desc-${step.id}">${step.desc}</div>
-                    </div>
-                `;
-                traceBody.appendChild(el);
-            });
-        }
-
-        async function updateTraceStep(stepId, status, message = null) {
-            const el = document.getElementById(`trace-${stepId}`);
-            const icon = document.getElementById(`icon-${stepId}`);
-            const desc = document.getElementById(`desc-${stepId}`);
-
-            if (!el) return;
-
-            el.className = 'trace-step';
-
-            if (status === 'active') {
-                el.classList.add('active');
-                icon.innerHTML = '<div class="spinner"></div>';
-            } else if (status === 'success') {
-                el.classList.add('completed');
-                icon.className = 'step-icon success';
-                icon.innerHTML = '✓';
-            } else if (status === 'error') {
-                el.classList.add('completed');
-                icon.className = 'step-icon error';
-                icon.innerHTML = '✗';
-                if (message) desc.innerHTML = `<span style="color: var(--error)">${escapeHtml(message)}</span>`;
-            } else if (status === 'warning') {
-                el.classList.add('completed');
-                icon.className = 'step-icon warning';
-                icon.innerHTML = '!';
-                if (message) desc.innerHTML = `<span style="color: var(--warning)">${escapeHtml(message)}</span>`;
-            }
-
-            // Scroll trace panel
-            const tracePanel = document.querySelector('.trace-body');
-            tracePanel.scrollTop = tracePanel.scrollHeight;
-        }
+        const ICONS = { success: '✓', error: '✗', skipped: '–' };
 
         function escapeHtml(value) {
             const div = document.createElement('div');
@@ -769,15 +810,114 @@
             } else {
                 element.textContent = markdown;
             }
+            if (window.renderMathInElement) {
+                renderMathInElement(element, {
+                    delimiters: [
+                        { left: '$$', right: '$$', display: true },
+                        { left: '$', right: '$', display: false },
+                        { left: '\\(', right: '\\)', display: false },
+                        { left: '\\[', right: '\\]', display: true }
+                    ],
+                    throwOnError: false
+                });
+            }
         }
 
-        function appendMessage(role, content) {
+        function newKey() {
+            const id = (window.crypto && crypto.randomUUID)
+                ? crypto.randomUUID()
+                : Math.random().toString(16).slice(2) + Date.now().toString(16);
+            return 'demo-' + id;
+        }
+
+        function resetTrace() {
+            traceBody.innerHTML = '';
+            STEPS.forEach((step, idx) => {
+                const el = document.createElement('div');
+                el.className = 'trace-step';
+                el.id = `trace-${step.id}`;
+                el.innerHTML = `
+                    <div class="step-icon" id="icon-${step.id}">${idx + 1}</div>
+                    <div class="step-content">
+                        <div class="step-title">${step.title}</div>
+                        <div class="step-desc" id="desc-${step.id}">${escapeHtml(step.idle)}</div>
+                    </div>
+                `;
+                traceBody.appendChild(el);
+            });
+        }
+
+        // state: active | success | error | skipped. `detail` is plain text, escaped here.
+        function setStep(stepId, state, detail) {
+            const el = document.getElementById(`trace-${stepId}`);
+            const icon = document.getElementById(`icon-${stepId}`);
+            const desc = document.getElementById(`desc-${stepId}`);
+            if (!el) return;
+
+            el.className = 'trace-step';
+            icon.className = 'step-icon';
+
+            if (state === 'active') {
+                el.classList.add('active');
+                icon.innerHTML = '<div class="spinner"></div>';
+            } else if (state === 'skipped') {
+                el.classList.add('skipped');
+                icon.innerHTML = ICONS.skipped;
+            } else {
+                el.classList.add('completed');
+                icon.classList.add(state);
+                icon.innerHTML = ICONS[state];
+            }
+            if (detail) {
+                desc.innerHTML = state === 'error'
+                    ? `<span style="color: var(--error)">${escapeHtml(detail)}</span>`
+                    : escapeHtml(detail);
+            }
+            traceBody.scrollTop = traceBody.scrollHeight;
+        }
+
+        // Turn a gateway error into the failing step and a sentence a person can act on.
+        function explainError(status, body, retryAfter) {
+            const type = body && body.error && body.error.type;
+            const message = body && body.error && body.error.message;
+            switch (type) {
+                case 'invalid_api_key':
+                case 'authentication_required':
+                    return { step: 'auth', text: "That API key wasn't recognised. Check it and try again." };
+                case 'tenant_suspended':
+                    return { step: 'auth', text: 'This tenant is suspended.' };
+                case 'rate_limit_exceeded':
+                    return { step: 'ratelimit', text: `Rate limit reached. Try again in ${retryAfter || 'a few'} seconds.` };
+                case 'idempotency_in_progress':
+                    return { step: 'idempotency', text: 'The same request is still running. Try again in a moment.' };
+                case 'idempotency_key_reuse':
+                    return { step: 'idempotency', text: 'That Idempotency-Key was already used for a different request.' };
+                case 'model_not_allowed':
+                case 'spend_cap_exceeded':
+                    return { step: 'routing', text: message || 'This request is not allowed for the tenant.' };
+                default:
+                    return {
+                        step: 'routing',
+                        text: status >= 500
+                            ? (message || 'The gateway could not get an answer from a provider.')
+                            : (message || `The gateway rejected the request (HTTP ${status}).`)
+                    };
+            }
+        }
+
+        function appendMessage(role, content, note) {
             const wrapper = document.createElement('div');
             wrapper.className = `message ${role}`;
 
             const bubble = document.createElement('div');
             bubble.className = 'bubble';
             bubble.textContent = content || '';
+            if (note) {
+                const small = document.createElement('span');
+                small.className = 'same-key';
+                small.textContent = note;
+                bubble.appendChild(small);
+            }
 
             wrapper.appendChild(bubble);
             chatArea.appendChild(wrapper);
@@ -785,156 +925,164 @@
             return { wrapper, bubble };
         }
 
-        async function sendMessage() {
-            const text = promptInput.value.trim();
+        function addChip(parent, text) {
+            const chip = document.createElement('span');
+            chip.textContent = text;
+            parent.appendChild(chip);
+        }
+
+        async function sendMessage(replay) {
+            const text = replay ? replay.text : promptInput.value.trim();
             const apiKey = apiKeyInput.value.trim();
-            const model = modelSelect.value;
+            const model = replay ? replay.model : modelSelect.value;
+            const key = replay ? replay.key : newKey();
 
             if (!text) return;
             if (!apiKey) {
-                alert("Please enter your Tenant API Key.");
+                alert('Please enter your Tenant API Key.');
                 apiKeyInput.focus();
                 return;
             }
 
-            // UI updates
-            promptInput.value = '';
+            if (!replay) promptInput.value = '';
             promptInput.disabled = true;
             sendBtn.disabled = true;
-            appendMessage('user', text);
+            appendMessage('user', text, replay ? 'Sent again with the same Idempotency-Key' : null);
             resetTrace();
 
             const { wrapper: astWrapper, bubble: astBubble } = appendMessage('assistant', '');
             astBubble.innerHTML = '<div class="typing"><span></span><span></span></div>';
+            setStep('auth', 'active');
 
             try {
-                // Phase 1: Pre-flight
-                updateTraceStep('auth', 'active');
-
                 const response = await fetch('/v1/chat/completions', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${apiKey}`
+                        'Authorization': `Bearer ${apiKey}`,
+                        'Idempotency-Key': key
                     },
-                    body: JSON.stringify({
-                        model: model,
-                        messages: [{ role: 'user', content: text }],
-                        stream: true
-                    })
+                    body: JSON.stringify({ model, messages: [{ role: 'user', content: text }], stream: true })
                 });
 
                 if (!response.ok) {
-                    const err = await response.json();
-                    if (response.status === 401) {
-                        updateTraceStep('auth', 'error', 'Invalid API Key.');
-                    } else if (response.status === 429) {
-                        updateTraceStep('auth', 'success');
-                        updateTraceStep('ratelimit', 'error', 'Rate limit exceeded.');
-                    } else {
-                        updateTraceStep('auth', 'success');
-                        updateTraceStep('ratelimit', 'success');
-                        updateTraceStep('routing', 'error', err.error?.message || 'Gateway error');
-                    }
-                    astBubble.innerHTML = `<span class="error-text">HTTP ${response.status}: ${escapeHtml(JSON.stringify(err))}</span>`;
+                    let body = null;
+                    try { body = await response.json(); } catch (e) { /* not JSON */ }
+                    const problem = explainError(response.status, body, response.headers.get('Retry-After'));
+                    const failedAt = STEPS.findIndex((s) => s.id === problem.step);
+                    STEPS.forEach((s, i) => {
+                        if (i < failedAt) setStep(s.id, 'success');
+                        else if (i === failedAt) setStep(s.id, 'error', problem.text);
+                        else setStep(s.id, 'skipped', 'Not reached.');
+                    });
+                    astBubble.innerHTML = `<span class="error-text">${escapeHtml(problem.text)}</span>`;
                     return;
                 }
 
-                updateTraceStep('auth', 'success');
-                updateTraceStep('ratelimit', 'active');
-                updateTraceStep('ratelimit', 'success');
+                // Headers arrive before the first token, so the first four stages are known now.
+                const replayed = response.headers.get('Idempotency-Replayed') === 'true';
+                const provider = response.headers.get('X-InfrGate-Provider');
+                const upstream = response.headers.get('X-InfrGate-Model');
+                const remaining = response.headers.get('X-RateLimit-Remaining');
+                const limit = response.headers.get('X-RateLimit-Limit');
 
-                updateTraceStep('idempotency', 'active');
-                updateTraceStep('idempotency', 'success');
+                setStep('auth', 'success', 'Tenant key verified.');
+                setStep('ratelimit', 'success',
+                    remaining !== null && limit ? `${remaining} of ${limit} requests left this minute.` : 'Within the limit.');
+                setStep('idempotency', 'success',
+                    replayed ? 'Replayed the stored answer.' : `Claimed key ${key.slice(0, 13)}…`);
+                if (replayed) {
+                    setStep('routing', 'skipped', 'No provider call needed.');
+                } else {
+                    setStep('routing', 'success',
+                        provider ? `Served by ${provider}${upstream ? ` (${upstream})` : ''}.` : 'Provider selected.');
+                }
+                setStep('streaming', 'active', 'Receiving tokens…');
 
-                // Phase 2: Routing
-                updateTraceStep('routing', 'active');
-                updateTraceStep('routing', 'success');
-
-                // Phase 3: Streaming
-                updateTraceStep('streaming', 'active');
                 astBubble.innerHTML = '';
                 const reader = response.body.getReader();
                 const decoder = new TextDecoder();
+                let pending = '';
                 let fullText = '';
                 let finalUsage = null;
                 let finalModel = null;
-                let errorOccurred = false;
+                let chunks = 0;
+                let streamError = null;
+
+                const handleEvent = (raw) => {
+                    const line = raw.split('\n').find((l) => l.startsWith('data: '));
+                    if (!line) return;
+                    const payload = line.slice(6).trim();
+                    if (!payload || payload === '[DONE]') return;
+                    let data;
+                    try { data = JSON.parse(payload); } catch (e) { return; }
+                    if (data.error) { streamError = data.error.message || 'The provider failed mid-stream.'; return; }
+                    if (data.model) finalModel = data.model;
+                    if (data.usage) finalUsage = data.usage;
+                    const delta = data.choices && data.choices[0] && data.choices[0].delta && data.choices[0].delta.content;
+                    if (delta) {
+                        chunks += 1;
+                        fullText += delta;
+                        renderMarkdown(astBubble, fullText);
+                        chatArea.scrollTop = chatArea.scrollHeight;
+                    }
+                };
 
                 while (true) {
                     const { done, value } = await reader.read();
                     if (done) break;
-
-                    const chunk = decoder.decode(value, { stream: true });
-                    const lines = chunk.split('\n');
-
-                    for (const line of lines) {
-                        if (line.startsWith('data: ')) {
-                            const dataStr = line.replace('data: ', '').trim();
-                            if (dataStr === '[DONE]') continue;
-                            if (!dataStr) continue;
-
-                            try {
-                                const data = JSON.parse(dataStr);
-                                if (data.error) {
-                                    errorOccurred = true;
-                                    astBubble.innerHTML += `<br><br><span class="error-text">Gateway Error: ${escapeHtml(data.error.message)} (${escapeHtml(data.error.type)})</span>`;
-                                    updateTraceStep('streaming', 'error', 'Upstream provider failed or timed out.');
-                                    break;
-                                }
-
-                                if (data.model) finalModel = data.model;
-                                if (data.usage) finalUsage = data.usage;
-
-                                const delta = data.choices?.[0]?.delta?.content || data.choices?.[0]?.message?.content || '';
-                                fullText += delta;
-                                
-                                // Render Markdown to HTML
-                                renderMarkdown(astBubble, fullText);
-                                
-                                // Render LaTeX Math Equations
-                                if (window.renderMathInElement) {
-                                    renderMathInElement(astBubble, {
-                                        delimiters: [
-                                            {left: '$$', right: '$$', display: true},
-                                            {left: '$', right: '$', display: false},
-                                            {left: '\\(', right: '\\)', display: false},
-                                            {left: '\\[', right: '\\]', display: true}
-                                        ],
-                                        throwOnError: false
-                                    });
-                                }
-                                
-                                chatArea.scrollTop = chatArea.scrollHeight;
-                            } catch (e) {
-                                console.error('Parse error:', e, dataStr);
-                            }
-                        }
+                    pending += decoder.decode(value, { stream: true });
+                    // An event can be split across reads; only act on complete ones.
+                    let cut;
+                    while ((cut = pending.indexOf('\n\n')) !== -1) {
+                        handleEvent(pending.slice(0, cut));
+                        pending = pending.slice(cut + 2);
                     }
-                    if (errorOccurred) break;
+                    if (streamError) break;
+                }
+                if (pending.trim()) handleEvent(pending);
+
+                if (streamError) {
+                    setStep('streaming', 'error', streamError);
+                    setStep('accounting', 'skipped', 'Partial usage is still recorded.');
+                    const note = document.createElement('div');
+                    note.innerHTML = `<br><span class="error-text">${escapeHtml(streamError)}</span>`;
+                    astBubble.appendChild(note);
+                    return;
                 }
 
-                if (!errorOccurred) {
-                    updateTraceStep('streaming', 'success');
-
-                    updateTraceStep('accounting', 'active');
-                    updateTraceStep('accounting', 'success');
-
-                    if (finalUsage) {
-                        const telemetry = document.createElement('div');
-                        telemetry.className = 'telemetry visible';
-                        telemetry.innerHTML = `
-                            <span>⚡ ${escapeHtml(finalModel || model)}</span>
-                            <span>📊 ${escapeHtml(finalUsage.total_tokens || 0)} tokens</span>
-                        `;
-                        astWrapper.appendChild(telemetry);
-                        chatArea.scrollTop = chatArea.scrollHeight;
-                    }
+                setStep('streaming', 'success', replayed ? 'Replayed as a stream.' : `${chunks} chunks received.`);
+                if (replayed) {
+                    setStep('accounting', 'skipped', 'Already recorded by the original request.');
+                } else {
+                    setStep('accounting', 'success',
+                        finalUsage ? `${finalUsage.total_tokens || 0} tokens recorded in the ledger.` : 'Recorded in the ledger.');
                 }
+
+                const telemetry = document.createElement('div');
+                telemetry.className = 'telemetry visible';
+                addChip(telemetry, `⚡ ${finalModel || model}`);
+                if (provider) addChip(telemetry, `via ${provider}`);
+                if (finalUsage) addChip(telemetry, `📊 ${finalUsage.total_tokens || 0} tokens`);
+                if (replayed) addChip(telemetry, 'replayed');
+                astWrapper.appendChild(telemetry);
+
+                if (!replayed) {
+                    const again = document.createElement('button');
+                    again.type = 'button';
+                    again.className = 'replay-btn';
+                    again.textContent = 'Send again with the same Idempotency-Key';
+                    again.addEventListener('click', () => {
+                        again.remove();
+                        sendMessage({ text, model, key });
+                    });
+                    astWrapper.appendChild(again);
+                }
+                chatArea.scrollTop = chatArea.scrollHeight;
 
             } catch (err) {
-                astBubble.innerHTML = `<span class="error-text">Network Error: ${escapeHtml(err.message)}</span>`;
-                updateTraceStep('routing', 'error', 'Failed to connect to gateway.');
+                astBubble.innerHTML = `<span class="error-text">Could not reach the gateway: ${escapeHtml(err.message)}</span>`;
+                setStep('auth', 'error', 'Failed to connect to the gateway.');
             } finally {
                 promptInput.disabled = false;
                 sendBtn.disabled = false;
@@ -942,8 +1090,8 @@
             }
         }
 
-        sendBtn.addEventListener('click', sendMessage);
-        promptInput.addEventListener('keypress', (e) => {
+        sendBtn.addEventListener('click', () => sendMessage());
+        promptInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') sendMessage();
         });
     </script>
