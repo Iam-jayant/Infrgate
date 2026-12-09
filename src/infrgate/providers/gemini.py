@@ -321,7 +321,7 @@ class GeminiAdapter(ProviderAdapter):
             request_id=request_id,
         )
 
-        if status in (401, 402, 403):  # 402: provider account out of credit
+        if status in (401, 403):
             raise ProviderAuthError("gemini")
         elif status == 429:
             raise ProviderRateLimitError("gemini")
