@@ -4,11 +4,13 @@ import { useState, useEffect } from "react"
 import { cn } from "@/lib/utils"
 
 const navItems = [
-  { id: "hero", label: "Index" },
-  { id: "signals", label: "Signals" },
-  { id: "work", label: "Experiments" },
-  { id: "principles", label: "Principles" },
-  { id: "colophon", label: "Colophon" },
+  { id: "hero", label: "Start" },
+  { id: "idea", label: "The idea" },
+  { id: "features", label: "What you get" },
+  { id: "walkthrough", label: "A request" },
+  { id: "decisions", label: "Decisions" },
+  { id: "stack", label: "Built with" },
+  { id: "try", label: "Try it" },
 ]
 
 export function SideNav() {

@@ -1,8 +1,10 @@
 import { HeroSection } from "@/components/hero-section"
-import { SignalsSection } from "@/components/signals-section"
-import { WorkSection } from "@/components/work-section"
-import { PrinciplesSection } from "@/components/principles-section"
-import { ColophonSection } from "@/components/colophon-section"
+import { IdeaSection } from "@/components/idea-section"
+import { FeaturesSection } from "@/components/features-section"
+import { WalkthroughSection } from "@/components/walkthrough-section"
+import { DecisionsSection } from "@/components/decisions-section"
+import { StackSection } from "@/components/stack-section"
+import { TrySection } from "@/components/try-section"
 import { SideNav } from "@/components/side-nav"
 
 export default function Page() {
@@ -13,10 +15,12 @@ export default function Page() {
 
       <div className="relative z-10">
         <HeroSection />
-        <SignalsSection />
-        <WorkSection />
-        <PrinciplesSection />
-        <ColophonSection />
+        <IdeaSection />
+        <FeaturesSection />
+        <WalkthroughSection />
+        <DecisionsSection />
+        <StackSection />
+        <TrySection />
       </div>
     </main>
   )

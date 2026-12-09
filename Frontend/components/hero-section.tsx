@@ -56,11 +56,11 @@ export function HeroSection() {
         </SplitFlapAudioProvider>
 
         <h2 className="font-[var(--font-bebas)] text-muted-foreground/60 text-[clamp(1rem,3vw,2rem)] mt-4 tracking-wide">
-          Intelligent Inference Control Plane
+          One API in front of every LLM provider
         </h2>
 
-        <p className="mt-12 max-w-md font-mono text-sm text-muted-foreground leading-relaxed">
-          Enterprise-grade AI Gateway. Route requests, enforce rate limits, and guarantee reliability across LLM providers with a unified API.
+        <p className="mt-12 max-w-xl font-mono text-sm text-muted-foreground leading-relaxed">
+          InfrGate sits between your app and providers like Gemini, OpenAI and Hugging Face. It handles keys, limits, retries, failover and usage records, so your app sends one plain request.
         </p>
 
         <div className="mt-16 flex items-center gap-8">
@@ -79,7 +79,7 @@ export function HeroSection() {
             rel="noopener noreferrer"
             className="font-mono text-xs uppercase tracking-widest text-muted-foreground hover:text-foreground transition-colors duration-200"
           >
-            GitHub Repository
+            Source on GitHub
           </a>
         </div>
       </div>
@@ -87,7 +87,7 @@ export function HeroSection() {
       {/* Floating info tag */}
       <div className="absolute bottom-8 right-8 md:bottom-12 md:right-12">
         <div className="border border-border px-4 py-2 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-          v.01 / Enterprise Ready
+          Open source, MIT
         </div>
       </div>
     </section>

@@ -17,9 +17,15 @@ const ibmPlexMono = IBM_Plex_Mono({
 const bebasNeue = Bebas_Neue({ weight: "400", subsets: ["latin"], variable: "--font-bebas" })
 
 export const metadata: Metadata = {
-  title: "InfrGate — AI Gateway",
+  title: "InfrGate: one API in front of every LLM provider",
   description:
-    "High-performance AI Gateway to multiplex and route traffic to LLM providers.",
+    "An open-source gateway that gives apps one OpenAI-compatible endpoint for Gemini, OpenAI and Hugging Face, with keys, rate limits, safe retries, failover and usage tracking built in.",
+  openGraph: {
+    title: "InfrGate: one API in front of every LLM provider",
+    description:
+      "Keys, limits, safe retries, failover and usage tracking for LLM apps, behind one OpenAI-compatible endpoint.",
+    type: "website",
+  },
 }
 
 export default function RootLayout({
