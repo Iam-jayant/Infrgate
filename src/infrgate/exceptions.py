@@ -151,7 +151,7 @@ class ProviderAuthError(ProviderError):
 
     def __init__(self, provider: str):
         super().__init__(
-            message=f"Authentication failed with {provider}. Check API key configuration.",
+            message=f"{provider} rejected our credentials or account (check the API key and billing).",
             provider=provider,
             upstream_status=401,
             retryable=False,

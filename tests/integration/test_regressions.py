@@ -322,3 +322,23 @@ async def test_half_open_limits_probes(mock_redis):
     permits = [await acquire_circuit_permit(mock_redis, "p", config) for _ in range(4)]
 
     assert permits == [True, True, False, False]
+
+
+@pytest.mark.parametrize("adapter_module, adapter_class", [
+    ("gemini", "GeminiAdapter"), ("openai", "OpenAIAdapter"), ("huggingface", "HuggingFaceAdapter"),
+])
+def test_out_of_credit_is_a_provider_fault(adapter_module, adapter_class):
+    """HTTP 402 means the provider account is unpaid: fail over, don't blame the client."""
+    import importlib
+    import types
+
+    adapter = getattr(importlib.import_module(f"infrgate.providers.{adapter_module}"), adapter_class)(
+        api_key="k", http_client=None
+    )
+    response = types.SimpleNamespace(status_code=402, text="pay up", json=lambda: {"error": "pay up"})
+
+    with pytest.raises(ProviderAuthError) as raised:
+        adapter._handle_error(response, "req")
+
+    assert counts_against_provider(raised.value)
+
